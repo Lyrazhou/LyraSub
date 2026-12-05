@@ -10,6 +10,7 @@ from typing import Any
 
 import requests
 
+from .glossary import translation_glossary_rules
 from .llm_config import LLMProfile
 from .prompt_templates import PromptTemplateStore, render_segmentation_prompt
 from .tasks import TaskCancelledError
@@ -176,6 +177,7 @@ class OpenAICompatibleClient:
         target_language: str,
         progress: ProgressCallback | None = None,
         cancel_event: Event | None = None,
+        glossary: list[dict[str, Any]] | None = None,
     ) -> TranslationResult:
         if not records:
             return TranslationResult({}, [])
@@ -183,26 +185,28 @@ class OpenAICompatibleClient:
         if len(set(expected_ids)) != len(expected_ids):
             raise ValueError("翻译批次包含重复的字幕 ID。")
         system = PromptTemplateStore().load().translation_system
-        user = json.dumps(
-            {
-                "task": "将下列字幕逐条翻译为目标语言。",
-                "source_language": source_language,
-                "target_language": target_language,
-                "rules": [
-                    "每个输入 id 必须恰好返回一次。",
-                    "不得合并、拆分、删除、添加或重排条目。",
-                    "保留换行、专名、数字和字幕阅读节奏。",
-                    "删除常规句读标点；保留英文撇号 '、连字符 -，以及专名、缩写、数字、小数、日期时间、URL、邮箱和必要技术记号。",
-                    "删除标点后不得产生连续空格。",
-                ],
-                "return_schema": {
-                    "translations": [{"id": "string", "text": "string"}],
-                    "notes": ["string"],
-                },
-                "entries": [{"id": record.entry_id, "text": record.text} for record in records],
+        rules = [
+            "每个输入 id 必须恰好返回一次。",
+            "不得合并、拆分、删除、添加或重排条目。",
+            "保留换行、专名、数字和字幕阅读节奏。",
+            "删除常规句读标点；保留英文撇号 '、连字符 -，以及专名、缩写、数字、小数、日期时间、URL、邮箱和必要技术记号。",
+            "删除标点后不得产生连续空格。",
+        ]
+        payload: dict[str, Any] = {
+            "task": "将下列字幕逐条翻译为目标语言。",
+            "source_language": source_language,
+            "target_language": target_language,
+            "rules": rules,
+            "return_schema": {
+                "translations": [{"id": "string", "text": "string"}],
+                "notes": ["string"],
             },
-            ensure_ascii=False,
-        )
+            "entries": [{"id": record.entry_id, "text": record.text} for record in records],
+        }
+        if glossary:
+            payload["rules"] = [*rules, *translation_glossary_rules(target_language)]
+            payload["glossary"] = glossary
+        user = json.dumps(payload, ensure_ascii=False)
         payload = self._chat_json(system, user, progress, cancel_event)
         raw_translations = payload.get("translations")
         if not isinstance(raw_translations, list):

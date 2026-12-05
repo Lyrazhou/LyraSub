@@ -25,6 +25,7 @@ wine "$WIN_PYTHON" -m PyInstaller \
   --workpath "$WIN_BUILD" \
   --specpath "$WIN_SPEC" \
   --collect-all opencc \
+  --collect-all pypinyin \
   --exclude-module faster_whisper \
   --exclude-module ctranslate2 \
   --exclude-module onnxruntime \
@@ -42,7 +43,7 @@ RUNTIME_TARGET="$ROOT/dist/LyraSub/_internal"
 for package in \
   faster_whisper ctranslate2 ctranslate2-4.9.0.dist-info onnxruntime av tokenizers huggingface_hub \
   hf_xet filelock fsspec tqdm httpx httpcore anyio h11 click \
-  numpy yaml typing_extensions platformdirs packaging opencc numpy.libs av.libs; do
+  numpy yaml typing_extensions platformdirs packaging opencc pypinyin numpy.libs av.libs; do
   if [[ -e "$RUNTIME_SITE/$package" ]]; then
     cp -a "$RUNTIME_SITE/$package" "$RUNTIME_TARGET/"
   fi
@@ -62,10 +63,10 @@ cat > "$ROOT/dist/LyraSub/release-manifest.json" <<'JSON'
 {
   "product": "LyraSub",
   "display_name": "弦字幕 Plus（LyraSub Plus）",
-  "version": "v261127A",
+  "version": "v261205A",
   "build_revision": 1,
   "baseline": false,
-  "release_note": "LyraSub Plus：修复 NSIS 安装器中文字与快捷方式名称乱码。",
+  "release_note": "LyraSub Plus：新增专名表自动校正、翻译术语与固定译法，并支持简体中文目标语言。",
   "update_channel": "stable",
   "models_location": "%LOCALAPPDATA%\\LyraSub\\models"
 }

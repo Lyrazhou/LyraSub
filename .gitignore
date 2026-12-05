@@ -31,3 +31,7 @@ Thumbs.db
 
 # Windows build bootstrap cache
 .build-cache/
+
+# Release binaries: never commit installers; attach them to GitHub Releases
+release/*.exe
+release/*.exe.sha256

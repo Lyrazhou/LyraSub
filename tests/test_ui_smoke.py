@@ -14,6 +14,7 @@ from lyrasub.main_window import LargeTextEditorDialog, MainWindow
 from lyrasub.models import (
     Anchor,
     BilingualOrder,
+    GlossaryTerm,
     PreviewAudioSource,
     SubtitleEntry,
     SubtitleOutputMode,
@@ -34,7 +35,7 @@ def test_main_window_builds_at_design_size() -> None:
     assert window.width() == 1600
     assert window.height() == 900
     assert "弦字幕 Plus（LyraSub Plus）" in window.windowTitle()
-    assert "v261127A" in window.windowTitle()
+    assert "v261205A" in window.windowTitle()
     assert window.nav.count() == 6
     assert window.pages.count() == 6
     assert "导入媒体" in window.nav.item(0).text()
@@ -214,6 +215,7 @@ def test_translation_language_dropdown_handles_common_and_custom_values(monkeypa
     )
 
     assert not window.translation_language_edit.isEditable()
+    assert window.translation_language_edit.findData("简体中文（Simplified Chinese）") >= 0
     japanese_index = window.translation_language_edit.findData("日本語（日语）")
     window.translation_language_edit.setCurrentIndex(japanese_index)
     assert calls == ["日本語（日语）"]
@@ -228,6 +230,48 @@ def test_translation_language_dropdown_handles_common_and_custom_values(monkeypa
     assert window._current_translation_language() == "阿拉伯语"
     assert window.translation_language_edit.currentText() == "自定义：阿拉伯语"
     assert calls == ["日本語（日语）", "阿拉伯语"]
+    window.close()
+
+
+def test_glossary_dialog_and_translation_glossary_share_terms() -> None:
+    from lyrasub.glossary_ui import GlossaryTableDialog, TranslationGlossaryDialog
+
+    QApplication.instance() or QApplication([])
+    window = MainWindow()
+    term = GlossaryTerm(
+        canonical="石头",
+        variants=["石頭"],
+        category="人名",
+        translations={"English（英语）": "ShiTou"},
+        fixed_languages=["English（英语）"],
+    )
+    window.project.glossary = [term]
+    window._refresh_all()
+
+    assert "1 个专名" in window.glossary_summary_label.text()
+    assert "1/1 已设" in window.translation_glossary_button.text()
+
+    glossary_dialog = GlossaryTableDialog(window, window.project.glossary)
+    assert glossary_dialog.table.rowCount() == 1
+    assert glossary_dialog.table.item(0, 0).text() == "石头"
+    assert glossary_dialog.table.item(0, 1).text() == "石頭"
+    glossary_dialog.close()
+
+    # Editing the recognition table must not wipe per-language translations.
+    edited_dialog = GlossaryTableDialog(window, window.project.glossary)
+    edited_dialog.table.item(0, 3).setText("主角姓名")
+    edited_dialog.accept()
+    assert edited_dialog.terms[0].translations["English（英语）"] == "ShiTou"
+    assert edited_dialog.terms[0].fixed_languages == ["English（英语）"]
+    assert edited_dialog.terms[0].note == "主角姓名"
+
+    translation_dialog = TranslationGlossaryDialog(
+        window, window.project.glossary, "English（英语）"
+    )
+    assert translation_dialog.table.rowCount() == 1
+    assert translation_dialog.table.item(0, 2).text() == "ShiTou"
+    assert translation_dialog.table.item(0, 3).checkState() == Qt.CheckState.Checked
+    translation_dialog.close()
     window.close()
 
 
@@ -843,4 +887,63 @@ def test_worker_allows_sequential_download_style_tasks() -> None:
         wait_for_idle()
 
     assert completed == ["快速", "平衡"]
+    window.close()
+
+
+def test_auto_glossary_correction_updates_original_and_anchors() -> None:
+    from lyrasub.transcription import TranscriptionResult
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window.project.glossary = [GlossaryTerm(canonical="海舟", variants=["海州"], category="人名")]
+    window.project.settings.auto_apply_glossary = True
+    anchors = [
+        Anchor(text=character, start_ms=index * 100, end_ms=(index + 1) * 100)
+        for index, character in enumerate("海州市")
+    ]
+    result = TranscriptionResult(
+        text="海州市",
+        anchors=anchors,
+        language="zh",
+        language_probability=0.9,
+        duration_ms=300,
+        execution_device="cpu",
+        fallback_note=None,
+    )
+
+    window._transcription_finished(result)
+    app.processEvents()
+
+    assert window.project.original_text == "海舟市"
+    assert [anchor.text for anchor in window.project.anchors] == ["海", "舟", "市"]
+    assert "自动校正 1 处" in window.statusBar().currentMessage()
+    window._clear_dirty_marker()
+    window.close()
+
+
+def test_manual_glossary_apply_preview_updates_text_and_anchors(monkeypatch) -> None:
+    from PySide6.QtWidgets import QDialog
+
+    from lyrasub.glossary_ui import GlossaryPreviewDialog
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window.project.glossary = [GlossaryTerm(canonical="海舟", variants=["海州"], category="人名")]
+    window.project.original_text = "海州市"
+    window.project.cleaned_text = "海州市"
+    window.project.anchors = [
+        Anchor(text=character, start_ms=index * 100, end_ms=(index + 1) * 100)
+        for index, character in enumerate("海州市")
+    ]
+    window.original_editor.setPlainText("海州市")
+    monkeypatch.setattr(GlossaryPreviewDialog, "exec", lambda self: QDialog.DialogCode.Accepted)
+
+    window.apply_glossary_to_project()
+    app.processEvents()
+
+    assert window.project.original_text == "海舟市"
+    assert window.project.cleaned_text == "海舟市"
+    assert [anchor.text for anchor in window.project.anchors] == ["海", "舟", "市"]
+    assert "替换 1 处" in window.statusBar().currentMessage()
+    window._clear_dirty_marker()
     window.close()

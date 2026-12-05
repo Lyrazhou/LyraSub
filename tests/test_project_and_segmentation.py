@@ -61,7 +61,7 @@ def test_project_round_trip_preserves_anchor_and_manual_override(tmp_path: Path)
     assert loaded.entries[0].manual_start_ms == 90
     assert loaded.entries[0].force_confirmed is True
     assert loaded.entries[0].review_confirmed is True
-    assert loaded.schema_version == 6
+    assert loaded.schema_version == 7
     assert loaded.entries[0].translation_text == "You"
     assert loaded.settings.subtitle_output_mode == SubtitleOutputMode.BILINGUAL
     assert loaded.settings.bilingual_order == BilingualOrder.TRANSLATION_TOP

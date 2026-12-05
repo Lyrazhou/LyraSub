@@ -63,6 +63,18 @@ from .constants import (
     DEFAULT_MAX_LATIN_CHARS,
     VERSION,
 )
+from .glossary import (
+    apply_glossary_to_anchors,
+    apply_text_glossary,
+    glossary_prompt_entries,
+    is_simplified_chinese_target,
+    validate_translation_glossary,
+)
+from .glossary_ui import (
+    GlossaryPreviewDialog,
+    GlossaryTableDialog,
+    TranslationGlossaryDialog,
+)
 from .llm_client import LLMResponseError, OpenAICompatibleClient
 from .llm_config import LLMProfile, ProfileStore, SecretStore, parse_imported_profile_json
 from .model_manager import MODEL_PRESETS, MODEL_SOURCES, ModelManager, ModelSource, SourceProbe
@@ -977,6 +989,33 @@ class MainWindow(QMainWindow):
         form.addRow("GPU 自检", gpu_actions)
         form.addRow("", self.recognize_button)
         layout.addWidget(options)
+        glossary_group = QGroupBox("专名与术语")
+        glossary_layout = QVBoxLayout(glossary_group)
+        self.auto_glossary_check = QCheckBox("识别完成后自动校正专名误写")
+        self.auto_glossary_check.setToolTip(
+            "识别完成后按专名表把常见误识别写法替换为标准写法；替换只改文字，"
+            "保留每个词或字的原始时间范围。"
+        )
+        self.auto_glossary_check.toggled.connect(self._glossary_auto_changed)
+        glossary_layout.addWidget(self.auto_glossary_check)
+        glossary_actions = QHBoxLayout()
+        self.edit_glossary_button = QPushButton("编辑专名表…")
+        self.edit_glossary_button.setToolTip(
+            "登记人名、地名和专名的标准写法及常见误识别写法，可导入或导出 CSV。"
+        )
+        self.edit_glossary_button.clicked.connect(self.edit_glossary)
+        self.apply_glossary_button = QPushButton("按专名表校正识别原文")
+        self.apply_glossary_button.setToolTip(
+            "先预览所有替换，再更新识别原文和词级锚点；已有字幕时只改文字，不动时间轴。"
+        )
+        self.apply_glossary_button.clicked.connect(self.apply_glossary_to_project)
+        self.glossary_summary_label = QLabel()
+        self.glossary_summary_label.setObjectName("mutedLabel")
+        glossary_actions.addWidget(self.edit_glossary_button)
+        glossary_actions.addWidget(self.apply_glossary_button)
+        glossary_actions.addWidget(self.glossary_summary_label, 1)
+        glossary_layout.addLayout(glossary_actions)
+        layout.addWidget(glossary_group)
         layout.addWidget(QLabel("识别原文（可直接修改）", objectName="subheading"))
         self.original_editor = TextEdit("识别结果将显示在这里。您可在进入文本清洗前直接校订。")
         self.original_editor.textChanged.connect(self._mark_dirty)
@@ -1232,14 +1271,14 @@ class MainWindow(QMainWindow):
         controls.addWidget(export)
         controls.addStretch(1)
         layout.addLayout(controls)
-        bilingual_controls = QHBoxLayout()
+        language_controls = QHBoxLayout()
         self.primary_language_edit = QLineEdit("原文")
         self.primary_language_edit.setMaximumWidth(130)
         self.primary_language_edit.setToolTip(
             "原字幕文本的语言名称，仅用于双语显示说明与翻译请求。"
         )
         self.translation_language_edit = QComboBox()
-        self.translation_language_edit.setMaximumWidth(190)
+        self.translation_language_edit.setMaximumWidth(230)
         for language in [
             "English（英语）",
             "日本語（日语）",
@@ -1249,6 +1288,7 @@ class MainWindow(QMainWindow):
             "Español（西班牙语）",
             "Русский（俄语）",
             "繁體中文（繁体中文）",
+            "简体中文（Simplified Chinese）",
         ]:
             self.translation_language_edit.addItem(language, language)
         self.translation_language_edit.addItem("自定义语言…", "__custom_language__")
@@ -1261,6 +1301,12 @@ class MainWindow(QMainWindow):
         self.translate_button.setObjectName("primaryButton")
         self.translate_button.setToolTip("按模型服务中设置的每批字符数批量翻译字幕，不会逐条请求。")
         self.translate_button.clicked.connect(self.run_llm_translation)
+        self.translation_glossary_button = QPushButton("术语与固定译法…")
+        self.translation_glossary_button.setToolTip(
+            "自动列出识别阶段登记的专名；按当前目标语言填写建议译法或固定译法，"
+            "也可新增术语并同步回专名表。"
+        )
+        self.translation_glossary_button.clicked.connect(self.edit_translation_glossary)
         self.translation_scope_combo = QComboBox()
         self.translation_scope_combo.addItem("仅翻译空白译文（保护人工校对）", "missing")
         self.translation_scope_combo.addItem("翻译全部并覆盖现有译文", "all")
@@ -1282,18 +1328,22 @@ class MainWindow(QMainWindow):
         self.translation_language_edit.currentIndexChanged.connect(
             self._translation_language_selected
         )
-        bilingual_controls.addWidget(QLabel("原文语言"))
-        bilingual_controls.addWidget(self.primary_language_edit)
-        bilingual_controls.addWidget(QLabel("目标语言"))
-        bilingual_controls.addWidget(self.translation_language_edit)
-        bilingual_controls.addWidget(self.translate_button)
-        bilingual_controls.addWidget(QLabel("翻译范围"))
-        bilingual_controls.addWidget(self.translation_scope_combo)
-        bilingual_controls.addWidget(QLabel("导出模式"))
-        bilingual_controls.addWidget(self.subtitle_output_mode_combo)
-        bilingual_controls.addWidget(self.bilingual_order_combo)
-        bilingual_controls.addStretch(1)
-        layout.addLayout(bilingual_controls)
+        language_controls.addWidget(QLabel("原文语言"))
+        language_controls.addWidget(self.primary_language_edit)
+        language_controls.addWidget(QLabel("目标语言"))
+        language_controls.addWidget(self.translation_language_edit)
+        language_controls.addWidget(self.translation_glossary_button)
+        language_controls.addWidget(self.translate_button)
+        language_controls.addStretch(1)
+        layout.addLayout(language_controls)
+        output_controls = QHBoxLayout()
+        output_controls.addWidget(QLabel("翻译范围"))
+        output_controls.addWidget(self.translation_scope_combo)
+        output_controls.addWidget(QLabel("导出模式"))
+        output_controls.addWidget(self.subtitle_output_mode_combo)
+        output_controls.addWidget(self.bilingual_order_combo)
+        output_controls.addStretch(1)
+        layout.addLayout(output_controls)
         layout.addWidget(self.review_summary)
         self.review_table = self._make_entry_table(readonly=True)
         layout.addWidget(self.review_table, 1)
@@ -2658,6 +2708,8 @@ class MainWindow(QMainWindow):
         )
         self.inspector_device.setText(self.project.settings.device.value)
         self._refresh_llm_inspector()
+        self._refresh_glossary_summary()
+        self._refresh_translation_glossary_button()
         self._sync_preview_source()
         self.inspector_entries.setText(str(len(self.project.entries)))
         self.inspector_offset.setText(f"{self.project.settings.offset_ms:+d} ms")
@@ -2952,6 +3004,38 @@ class MainWindow(QMainWindow):
             return value
         return "English（英语）"
 
+    def _refresh_translation_glossary_button(self) -> None:
+        language = self._current_translation_language()
+        enabled = [
+            term for term in self.project.glossary if term.enabled and term.canonical.strip()
+        ]
+        translated = [term for term in enabled if term.translation_for(language)]
+        fixed = [term for term in translated if term.is_fixed_for(language)]
+        if enabled:
+            self.translation_glossary_button.setText(
+                f"术语与固定译法（{len(translated)}/{len(enabled)} 已设）…"
+            )
+            self.translation_glossary_button.setToolTip(
+                f"当前目标语言：{language}；已设译法 {len(translated)} 条，其中固定译法 "
+                f"{len(fixed)} 条。识别阶段的专名会自动出现在这里。"
+            )
+        else:
+            self.translation_glossary_button.setText("术语与固定译法…")
+            self.translation_glossary_button.setToolTip(
+                "当前还没有登记专名；可在这里新增术语，或回到“文字识别”页编辑专名表。"
+            )
+
+    def edit_translation_glossary(self) -> None:
+        language = self._current_translation_language()
+        dialog = TranslationGlossaryDialog(self, self.project.glossary, language)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.project.glossary = dialog.terms
+        self._refresh_glossary_summary()
+        self._refresh_translation_glossary_button()
+        self._mark_dirty()
+        self.statusBar().showMessage(f"已更新“{language}”的术语与固定译法。", 6000)
+
     def _set_translation_language(self, language: str) -> None:
         target = language.strip()
         if target in {"", "译文"}:
@@ -3234,6 +3318,16 @@ class MainWindow(QMainWindow):
             result.text = to_simplified_chinese(result.text)
             for anchor in result.anchors:
                 anchor.text = to_simplified_chinese(anchor.text)
+        glossary_note = ""
+        if self.project.settings.auto_apply_glossary and self.project.glossary:
+            result.anchors, glossary_application = apply_glossary_to_anchors(
+                result.anchors, self.project.glossary
+            )
+            if glossary_application.replacement_count:
+                result.text = glossary_application.text
+                glossary_note = (
+                    f"专名表已自动校正 {glossary_application.replacement_count} 处误写。"
+                )
         self.project.anchors = result.anchors
         self.project.original_text = result.text
         self.project.cleaned_text = result.text
@@ -3251,6 +3345,8 @@ class MainWindow(QMainWindow):
         self._pending_local_segmentation = False
         self._refresh_all()
         detail = "识别完成，已保留可编辑时间锚点。请确认原文或清洗结果后，使用“推荐：LLM 自然语义切分”生成字幕。"
+        if glossary_note:
+            detail = f"{detail} {glossary_note}"
         if result.fallback_note:
             detail += f" {result.fallback_note}"
         self.statusBar().showMessage(detail, 10_000)
@@ -3287,6 +3383,102 @@ class MainWindow(QMainWindow):
         self.cleaned_editor.setPlainText(text)
         self.statusBar().showMessage("已应用原文校订。切分时会根据原始锚点重新映射。", 6000)
         self._mark_dirty()
+
+    def _glossary_auto_changed(self, checked: bool) -> None:
+        self.project.settings.auto_apply_glossary = checked
+        self._mark_dirty()
+
+    def _refresh_glossary_summary(self) -> None:
+        enabled = [
+            term for term in self.project.glossary if term.enabled and term.canonical.strip()
+        ]
+        variant_count = sum(len(term.variants) for term in enabled)
+        if enabled:
+            self.glossary_summary_label.setText(
+                f"已登记 {len(enabled)} 个专名、{variant_count} 个误写写法。"
+            )
+        else:
+            self.glossary_summary_label.setText("尚未登记专名；可先添加人名、地名和固定专名。")
+        self.apply_glossary_button.setEnabled(bool(enabled))
+        self.auto_glossary_check.blockSignals(True)
+        self.auto_glossary_check.setChecked(self.project.settings.auto_apply_glossary)
+        self.auto_glossary_check.blockSignals(False)
+
+    def edit_glossary(self) -> None:
+        dialog = GlossaryTableDialog(self, self.project.glossary)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.project.glossary = dialog.terms
+        self._refresh_glossary_summary()
+        self._refresh_translation_glossary_button()
+        self._mark_dirty()
+        self.statusBar().showMessage(f"专名表已更新，共 {len(self.project.glossary)} 条。", 6000)
+
+    def apply_glossary_to_project(self) -> None:
+        terms = [term for term in self.project.glossary if term.enabled and term.canonical.strip()]
+        if not terms:
+            QMessageBox.information(self, APP_DISPLAY_NAME, "请先编辑专名表并登记标准写法。")
+            return
+        editor_text = self.original_editor.toPlainText().strip()
+        if editor_text and editor_text != self.project.original_text.strip():
+            QMessageBox.information(
+                self,
+                APP_DISPLAY_NAME,
+                "原文编辑器中还有尚未应用的校订。请先点击“应用原文校订”，再按专名表校正，"
+                "以免覆盖刚输入的文字。",
+            )
+            return
+        source_text = self.project.original_text.strip()
+        if not source_text:
+            QMessageBox.information(self, APP_DISPLAY_NAME, "请先完成本地识别或导入文本。")
+            return
+        application = apply_text_glossary(source_text, terms)
+        if not application.matches:
+            QMessageBox.information(
+                self, APP_DISPLAY_NAME, "当前识别原文中没有发现专名表中的误写。"
+            )
+            return
+        preview = GlossaryPreviewDialog(self, application, source_text)
+        if preview.exec() != QDialog.DialogCode.Accepted:
+            return
+        if self.project.entries:
+            response = QMessageBox.question(
+                self,
+                APP_DISPLAY_NAME,
+                "当前工程已有字幕条目。本次只替换识别原文、清洗文本和字幕文字，"
+                "不会重建锚点或改变时间码。是否继续？",
+            )
+            if response != QMessageBox.StandardButton.Yes:
+                return
+            self.project.original_text = application.text
+            self.project.cleaned_text = apply_text_glossary(self.project.cleaned_text, terms).text
+            for entry in self.project.entries:
+                entry.text = apply_text_glossary(entry.text, terms).text
+            anchors_note = "已有字幕条目，锚点保持不变。"
+        elif self.project.anchors:
+            anchors, anchor_application = apply_glossary_to_anchors(self.project.anchors, terms)
+            self.project.anchors = anchors
+            self.project.original_text = anchor_application.text
+            self.project.cleaned_text = apply_text_glossary(self.project.cleaned_text, terms).text
+            application = anchor_application
+            anchors_note = "识别原文与词级锚点已同步更新，时间范围保持不变。"
+        else:
+            self.project.original_text = application.text
+            self.project.cleaned_text = apply_text_glossary(self.project.cleaned_text, terms).text
+            anchors_note = "当前工程没有词级锚点，仅替换文字，未改动时间信息。"
+        self.original_editor.blockSignals(True)
+        self.original_editor.setPlainText(self.project.original_text)
+        self.original_editor.blockSignals(False)
+        self.cleanup_source_editor.setPlainText(self.project.cleaned_text)
+        self.cleaned_editor.blockSignals(True)
+        self.cleaned_editor.setPlainText(self.project.cleaned_text)
+        self.cleaned_editor.blockSignals(False)
+        self._refresh_all()
+        self._mark_dirty()
+        self.statusBar().showMessage(
+            f"已按专名表替换 {application.replacement_count} 处误写；{anchors_note}",
+            8000,
+        )
 
     def apply_cleaned_text(self) -> None:
         text = self.cleaned_editor.toPlainText().strip()
@@ -3497,6 +3689,7 @@ class MainWindow(QMainWindow):
         if not active:
             return
         profile, key = active
+        glossary_entries = glossary_prompt_entries(self.project.glossary, target_language)
         try:
             batches = chunk_translation_records(records, profile.translation_batch_chars)
         except ValueError as exc:
@@ -3538,6 +3731,7 @@ class MainWindow(QMainWindow):
                             target_language,
                             progress=None,
                             cancel_event=cancel_event,
+                            glossary=glossary_entries or None,
                         )
                     except LLMResponseError as exc:
                         if (
@@ -3570,15 +3764,40 @@ class MainWindow(QMainWindow):
             translated, notes = result
             for entry in self.project.entries:
                 if entry.id in translated:
-                    entry.translation_text = translated[entry.id]
+                    text = translated[entry.id]
+                    if is_simplified_chinese_target(target_language):
+                        text = to_simplified_chinese(text)
+                    entry.translation_text = text
             self.project.settings.primary_language_label = source_language
             self.project.settings.translation_language_label = target_language
             self.project.workflow_notes.extend(notes)
             self._refresh_all()
             self._mark_dirty()
-            self.statusBar().showMessage(
-                f"已完成 {len(translated)} 条字幕的批量翻译；可选择单语或双语导出。", 8000
+            issues = validate_translation_glossary(
+                self.project.entries, self.project.glossary, target_language
             )
+            message = f"已完成 {len(translated)} 条字幕的批量翻译；可选择单语或双语导出。"
+            if issues:
+                self.project.workflow_notes.extend(
+                    f"术语校验：第 {issue.entry_index} 条“{issue.term}”应为"
+                    f"“{issue.expected}”（{'固定译法' if issue.mode == 'fixed' else '建议译法'}）。"
+                    for issue in issues
+                )
+                self._mark_dirty()
+                message += f" 术语校验发现 {len(issues)} 条需人工复核。"
+                preview = "\n".join(
+                    f"第 {issue.entry_index} 条：{issue.term} 应为“{issue.expected}”"
+                    f"（{'固定译法' if issue.mode == 'fixed' else '建议译法'}）"
+                    for issue in issues[:20]
+                )
+                if len(issues) > 20:
+                    preview += f"\n……共 {len(issues)} 条，完整列表已写入工程工作记录。"
+                QMessageBox.warning(
+                    self,
+                    "术语校验",
+                    "以下字幕未按术语表输出，请人工复核：\n\n" + preview,
+                )
+            self.statusBar().showMessage(message, 10000)
 
         self._run_worker(operation, done, task_title="正在使用 LLM 批量翻译字幕")
 
@@ -4184,6 +4403,7 @@ class MainWindow(QMainWindow):
             self.subtitle_layout_combo.blockSignals(True)
             self._set_combo_data(self.subtitle_layout_combo, SubtitleLayoutMode.TWO_LINES)
             self.subtitle_layout_combo.blockSignals(False)
+        self._refresh_translation_glossary_button()
         self._refresh_tables()
         self._update_preview_subtitle(self.audio_player.position(), scroll=False)
         self._mark_dirty()

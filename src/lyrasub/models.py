@@ -51,6 +51,73 @@ class PreviewAudioSource(StrEnum):
     RECOGNITION = "recognition"
 
 
+GLOSSARY_CATEGORIES = ("人名", "地名", "专名", "其他")
+
+
+@dataclass(slots=True)
+class GlossaryTerm:
+    """One user-defined proper noun and its optional per-language rendering.
+
+    ``variants`` are common ASR mistakes that should be replaced by ``canonical``
+    after recognition.  ``translations`` maps a target-language label to the
+    user's preferred rendering; ``fixed_languages`` marks labels whose rendering
+    must be used verbatim rather than merely suggested.
+    """
+
+    id: str = field(default_factory=lambda: f"g_{uuid4().hex}")
+    canonical: str = ""
+    variants: list[str] = field(default_factory=list)
+    category: str = "专名"
+    note: str = ""
+    translations: dict[str, str] = field(default_factory=dict)
+    fixed_languages: list[str] = field(default_factory=list)
+    enabled: bool = True
+
+    def translation_for(self, language: str) -> str:
+        return str(self.translations.get(language, "")).strip()
+
+    def is_fixed_for(self, language: str) -> bool:
+        return language in self.fixed_languages
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "canonical": self.canonical,
+            "variants": list(self.variants),
+            "category": self.category,
+            "note": self.note,
+            "translations": dict(self.translations),
+            "fixed_languages": list(self.fixed_languages),
+            "enabled": self.enabled,
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> GlossaryTerm:
+        translations = payload.get("translations", {})
+        if not isinstance(translations, dict):
+            translations = {}
+        return cls(
+            id=str(payload.get("id") or f"g_{uuid4().hex}"),
+            canonical=str(payload.get("canonical", "")).strip(),
+            variants=[
+                str(item).strip() for item in payload.get("variants", []) if str(item).strip()
+            ],
+            category=str(payload.get("category", "专名")).strip() or "专名",
+            note=str(payload.get("note", "")).strip(),
+            translations={
+                str(language): str(text).strip()
+                for language, text in translations.items()
+                if str(language).strip() and str(text).strip()
+            },
+            fixed_languages=[
+                str(item).strip()
+                for item in payload.get("fixed_languages", [])
+                if str(item).strip()
+            ],
+            enabled=bool(payload.get("enabled", True)),
+        )
+
+
 @dataclass(slots=True)
 class Anchor:
     """One smallest source-aligned audible unit.
@@ -129,6 +196,7 @@ class ProjectSettings:
     primary_language_label: str = "原文"
     translation_language_label: str = "译文"
     preview_audio_source: PreviewAudioSource = PreviewAudioSource.VIDEO
+    auto_apply_glossary: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         payload = asdict(self)
@@ -163,6 +231,7 @@ class ProjectSettings:
                 "preview_audio_source": PreviewAudioSource(
                     payload.get("preview_audio_source", PreviewAudioSource.VIDEO.value)
                 ),
+                "auto_apply_glossary": bool(payload.get("auto_apply_glossary", True)),
             }
         )
 
@@ -229,7 +298,7 @@ class SourceAudio:
 class SubtitleProject:
     """The complete persistent project; it intentionally never contains an API key."""
 
-    schema_version: int = 6
+    schema_version: int = 7
     app_version: str = "v260820"
     title: str = "未命名项目"
     source: SourceAudio = field(default_factory=SourceAudio)
@@ -238,6 +307,7 @@ class SubtitleProject:
     cleaned_text: str = ""
     anchors: list[Anchor] = field(default_factory=list)
     entries: list[SubtitleEntry] = field(default_factory=list)
+    glossary: list[GlossaryTerm] = field(default_factory=list)
     workflow_notes: list[str] = field(default_factory=list)
     future_waveform: dict[str, Any] = field(
         default_factory=lambda: {"manual_overrides": [], "waveform_cache": None}
@@ -262,6 +332,7 @@ class SubtitleProject:
             "cleaned_text": self.cleaned_text,
             "anchors": [anchor.to_dict() for anchor in self.anchors],
             "entries": [entry.to_dict() for entry in self.entries],
+            "glossary": [term.to_dict() for term in self.glossary],
             "workflow_notes": self.workflow_notes,
             "future_waveform": self.future_waveform,
             "draft": self.draft.to_dict(),
@@ -279,6 +350,11 @@ class SubtitleProject:
             cleaned_text=str(payload.get("cleaned_text", "")),
             anchors=[Anchor.from_dict(item) for item in payload.get("anchors", [])],
             entries=[SubtitleEntry.from_dict(item) for item in payload.get("entries", [])],
+            glossary=[
+                GlossaryTerm.from_dict(item)
+                for item in payload.get("glossary", [])
+                if isinstance(item, dict)
+            ],
             workflow_notes=list(payload.get("workflow_notes", [])),
             future_waveform=dict(payload.get("future_waveform", {"manual_overrides": []})),
             draft=ProjectDraft.from_dict(dict(payload.get("draft", {}))),

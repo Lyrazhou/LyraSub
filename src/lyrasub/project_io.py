@@ -10,7 +10,7 @@ from pathlib import Path
 from .constants import PROJECT_EXTENSION
 from .models import SubtitleProject
 
-CURRENT_SCHEMA_VERSION = 6
+CURRENT_SCHEMA_VERSION = 7
 AUTOSAVE_SUFFIX = ".autosave.lyrasub"
 
 

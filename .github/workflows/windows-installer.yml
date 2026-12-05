@@ -45,7 +45,7 @@ jobs:
           }
           python -m PyInstaller --noconfirm --clean --windowed --name LyraSub `
             --paths (Join-Path $root 'src') --distpath (Join-Path $root 'dist') `
-            --workpath $build --specpath $spec --collect-all opencc `
+            --workpath $build --specpath $spec --collect-all opencc --collect-all pypinyin `
             --exclude-module faster_whisper --exclude-module ctranslate2 `
             --exclude-module onnxruntime --exclude-module av --exclude-module tokenizers `
             --exclude-module huggingface_hub --exclude-module numpy `
@@ -64,7 +64,7 @@ jobs:
               'faster_whisper', 'ctranslate2', 'onnxruntime', 'av', 'tokenizers',
               'huggingface_hub', 'hf_xet', 'filelock', 'fsspec', 'tqdm', 'httpx', 'httpcore',
               'anyio', 'h11', 'click', 'numpy', 'yaml', 'typing_extensions', 'platformdirs',
-              'packaging', 'opencc', 'numpy.libs', 'av.libs',
+              'packaging', 'opencc', 'pypinyin', 'numpy.libs', 'av.libs',
           )
           required = {'faster_whisper', 'ctranslate2', 'av', 'tokenizers'}
           for package in packages:
@@ -95,14 +95,15 @@ jobs:
             if (-not (Test-Path $requiredFile)) { throw "Required ASR runtime file missing: $relativePath" }
           }
           python -c "import sys; sys.path.insert(0, r'$runtime'); from opencc import OpenCC; assert OpenCC('t2s').convert('繁體中文測試') == '繁体中文测试'"
+          python -c "import sys; sys.path.insert(0, r'$runtime'); from pypinyin import Style, lazy_pinyin; assert ''.join(p.capitalize() for p in lazy_pinyin('石头', style=Style.NORMAL)) == 'ShiTou'"
           @'
           {
             "product": "LyraSub",
             "display_name": "弦字幕 Plus（LyraSub Plus）",
-            "version": "v261127A",
+            "version": "v261205A",
             "build_revision": 1,
             "baseline": false,
-            "release_note": "LyraSub Plus：修复 NSIS 安装器中文字与快捷方式名称乱码。",
+            "release_note": "LyraSub Plus：新增专名表自动校正、翻译术语与固定译法，并支持简体中文目标语言。",
             "update_channel": "stable",
             "models_location": "%LOCALAPPDATA%\\LyraSub\\models"
           }
@@ -123,7 +124,7 @@ jobs:
         shell: pwsh
         run: |
           $root = (Get-Location).Path
-          $installer = Join-Path $root 'release\261127A_LyraSub-Plus-setup.exe'
+          $installer = Join-Path $root 'release\261205A_LyraSub-Plus-setup.exe'
           New-Item -ItemType Directory -Force -Path (Split-Path $installer) | Out-Null
           $makensisPath = (Get-Command 'makensis.exe' -ErrorAction SilentlyContinue).Source
           if (-not $makensisPath) {
@@ -156,7 +157,7 @@ jobs:
           if (-not (Test-Path $app)) { throw 'Silent install did not create LyraSub.exe.' }
           $manifestPath = Join-Path $installDir 'release-manifest.json'
           $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
-          if ($manifest.version -ne 'v261127A' -or $manifest.build_revision -ne 1) {
+          if ($manifest.version -ne 'v261205A' -or $manifest.build_revision -ne 1) {
             throw 'Installed manifest version/revision mismatch.'
           }
           $expectedShortcut = '弦字幕 Plus（LyraSub Plus）.lnk'
@@ -183,9 +184,9 @@ jobs:
       - name: Upload temporary build artifact (not a GitHub Release)
         uses: actions/upload-artifact@v4
         with:
-          name: v261127A-windows-x64-installer
+          name: v261205A-windows-x64-installer
           path: |
-            release/261127A_LyraSub-Plus-setup.exe
+            release/261205A_LyraSub-Plus-setup.exe
             dist/LyraSub/release-manifest.json
           if-no-files-found: error
           retention-days: 14
