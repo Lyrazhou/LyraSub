@@ -1,8 +1,14 @@
-# 《弦字幕 Plus》（LyraSub Plus）v261205A 源码包
+# 《弦字幕 Plus》（LyraSub Plus）v261206A 源码包
 
-本归档保存《弦字幕 Plus》（LyraSub Plus）v261205A 的可维护源码、测试、Windows 安装脚本、构建工具和操作文档。基础版在任何对比或引用中统一写作 **《弦字幕（LyraSub）》**。
+本归档保存《弦字幕 Plus》（LyraSub Plus）v261206A 的可维护源码、测试、Windows 安装脚本、构建工具和操作文档。基础版在任何对比或引用中统一写作 **《弦字幕（LyraSub）》**。
 
-## v261205A 更新
+## v261206A 更新
+
+修复术语表输入窗口行高过小、文字几乎看不见的问题。专名表、翻译术语表和专名校正预览统一使用 15px 字体、48px 行高和 4px 单元格垂直内边距；类别下拉框最小高度为 34px，字体为 15px，不再被压扁成省略号。此次修复只覆盖术语表对话框，不改变主界面密集表格的 13px 全局样式。
+
+专名匹配、翻译术语三级约束、工程 schema 7、CSV 导入导出和锚点时间范围保持均不变；旧工程可以直接打开。
+
+## v261205A 功能基线
 
 新增识别后的“专名与术语”工作流。用户可登记人名、地名和专名的标准写法及常见误识别写法；识别完成后自动把误写替换为标准写法，并保持词级/字级锚点的原始时间范围。专名表支持新增、编辑、删除和 CSV 导入导出，可关闭自动校正；手动校正前会先显示替换预览。已有字幕条目时只替换文字，不重建锚点。
 
@@ -23,7 +29,7 @@ v261205A 基于 v261127A，保留 NSIS 安装器中文字与快捷方式名称�
 | `.github/workflows/windows-installer.yml` | Windows x64 完整安装程序构建、静默安装、识别组件和中文快捷方式检查工作流。 |
 | `installer/` | NSIS 完整安装程序脚本。 |
 | `tools/` | Windows 应用目录构建与补丁工具。 |
-| `docs/` | 完整操作说明、快速指南、版本对比、宣传文案和源码归档说明；v261205A 专名表与翻译术语说明见 `docs/261205A_专名表与翻译术语说明.md`。 |
+| `docs/` | 完整操作说明、快速指南、版本对比、宣传文案和源码归档说明；v261206A 完整操作说明见 `docs/261206A_弦字幕Plus完整操作说明书.md`，术语表修复说明见 `docs/261206A_术语表界面可读性修复说明.md`，v261205A 专名表与翻译术语说明见 `docs/261205A_专名表与翻译术语说明.md`。 |
 | `run_lyrasub.py`、`pyproject.toml` | 启动入口和项目质量配置。 |
 
 ## 排除内容
@@ -42,7 +48,7 @@ QT_QPA_PLATFORM=offscreen pytest -q
 
 ## Windows x64 构建
 
-GitHub Actions 可手动运行 `Windows x64 installer`，或在 `main` 更新后自动运行。构建与安装验证全部成功后，由维护者手动打 tag `v261205A`、创建 GitHub Release，并附加安装包、源码归档、说明文档和 SHA256SUMS；Actions 本身不自动创建 Release。
+GitHub Actions 可手动运行 `Windows x64 installer`，或在 `main` 更新后自动运行。构建与安装验证全部成功后，由维护者手动打 tag `v261206A`、创建 GitHub Release，并附加安装包、源码归档、说明文档和 SHA256SUMS；Actions 本身不自动创建 Release。
 
 若在 Windows x64 环境自行构建，先运行 `tools/build_windows_app.sh` 所实现的等效 PyInstaller 收集步骤，再从 `installer/` 使用 NSIS 编译 `setup.nsi`。安装路径与用户数据路径保持原有兼容性，安装器不主动清除用户模型目录。
 

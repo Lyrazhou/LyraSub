@@ -63,10 +63,10 @@ cat > "$ROOT/dist/LyraSub/release-manifest.json" <<'JSON'
 {
   "product": "LyraSub",
   "display_name": "弦字幕 Plus（LyraSub Plus）",
-  "version": "v261205A",
+  "version": "v261206A",
   "build_revision": 1,
   "baseline": false,
-  "release_note": "LyraSub Plus：新增专名表自动校正、翻译术语与固定译法，并支持简体中文目标语言。",
+  "release_note": "LyraSub Plus：修复专名表、翻译术语表与替换预览窗口字体过小、行高不足的问题。",
   "update_channel": "stable",
   "models_location": "%LOCALAPPDATA%\\LyraSub\\models"
 }

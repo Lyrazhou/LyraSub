@@ -10,8 +10,8 @@ APP_DISPLAY_NAME = f"{APP_NAME_ZH}（{APP_NAME_EN}）"
 APP_ID = "com.lyrastudio.lyrasub"
 
 # The release process freezes this value into the build manifest.
-# v261205A adds the proper-noun glossary and translation-term handling.
-VERSION = "v261205A"
+# v261206A improves glossary dialog readability with larger fonts and rows.
+VERSION = "v261206A"
 VERSION_FORMAT = "vYYMMDD + optional A–Z / AA… same-day revision"
 
 ABOUT_PRODUCER = "本工具由天琴工作室（Lyra Studio）出品 · 海舟（Lyrazhou）制作"

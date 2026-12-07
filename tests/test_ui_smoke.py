@@ -6,7 +6,7 @@ from time import monotonic, sleep
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QAbstractItemView, QApplication, QFileDialog, QToolBar
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QComboBox, QFileDialog, QToolBar
 
 import lyrasub.main_window as main_window_module
 from lyrasub.llm_config import LLMProfile, ProfileStore, SecretStore
@@ -35,7 +35,7 @@ def test_main_window_builds_at_design_size() -> None:
     assert window.width() == 1600
     assert window.height() == 900
     assert "弦字幕 Plus（LyraSub Plus）" in window.windowTitle()
-    assert "v261205A" in window.windowTitle()
+    assert "v261206A" in window.windowTitle()
     assert window.nav.count() == 6
     assert window.pages.count() == 6
     assert "导入媒体" in window.nav.item(0).text()
@@ -236,7 +236,7 @@ def test_translation_language_dropdown_handles_common_and_custom_values(monkeypa
 def test_glossary_dialog_and_translation_glossary_share_terms() -> None:
     from lyrasub.glossary_ui import GlossaryTableDialog, TranslationGlossaryDialog
 
-    QApplication.instance() or QApplication([])
+    app = QApplication.instance() or QApplication([])
     window = MainWindow()
     term = GlossaryTerm(
         canonical="石头",
@@ -255,6 +255,14 @@ def test_glossary_dialog_and_translation_glossary_share_terms() -> None:
     assert glossary_dialog.table.rowCount() == 1
     assert glossary_dialog.table.item(0, 0).text() == "石头"
     assert glossary_dialog.table.item(0, 1).text() == "石頭"
+    glossary_dialog.show()
+    app.processEvents()
+    assert glossary_dialog.table.font().pixelSize() >= 15
+    assert glossary_dialog.table.rowHeight(0) >= 48
+    category = glossary_dialog.table.cellWidget(0, 2)
+    assert isinstance(category, QComboBox)
+    assert category.height() >= 34
+    assert category.font().pixelSize() >= 15
     glossary_dialog.close()
 
     # Editing the recognition table must not wipe per-language translations.
@@ -271,7 +279,29 @@ def test_glossary_dialog_and_translation_glossary_share_terms() -> None:
     assert translation_dialog.table.rowCount() == 1
     assert translation_dialog.table.item(0, 2).text() == "ShiTou"
     assert translation_dialog.table.item(0, 3).checkState() == Qt.CheckState.Checked
+    translation_dialog.show()
+    app.processEvents()
+    assert translation_dialog.table.font().pixelSize() >= 15
+    assert translation_dialog.table.rowHeight(0) >= 48
+    category = translation_dialog.table.cellWidget(0, 1)
+    assert isinstance(category, QComboBox)
+    assert category.height() >= 34
+    assert category.font().pixelSize() >= 15
     translation_dialog.close()
+
+    from lyrasub.glossary import apply_text_glossary
+    from lyrasub.glossary_ui import GlossaryPreviewDialog
+
+    preview_dialog = GlossaryPreviewDialog(
+        window,
+        apply_text_glossary("海州市", [GlossaryTerm(canonical="海舟", variants=["海州"])]),
+        "海州市",
+    )
+    preview_dialog.show()
+    app.processEvents()
+    assert preview_dialog.table.font().pixelSize() >= 15
+    assert preview_dialog.table.rowHeight(0) >= 48
+    preview_dialog.close()
     window.close()
 
 

@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -33,6 +34,10 @@ from .glossary import (
 from .models import GLOSSARY_CATEGORIES, GlossaryTerm
 
 _VARIANT_SEPARATORS = ("、", "；", ";", "，", ",")
+_GLOSSARY_FONT_PX = 15
+_GLOSSARY_HEADER_FONT_PX = 14
+_GLOSSARY_ROW_HEIGHT = 48
+_GLOSSARY_COMBO_MIN_HEIGHT = 34
 
 
 def _split_variants(value: str) -> list[str]:
@@ -52,6 +57,28 @@ def _make_table(headers: list[str], widths: list[int]) -> QTableWidget:
     table = QTableWidget(0, len(headers))
     table.setHorizontalHeaderLabels(headers)
     table.verticalHeader().setVisible(False)
+    # The application stylesheet uses a compact 13px font and 7px cell padding
+    # for dense workbench tables.  The glossary dialogs are data-entry forms,
+    # so they need a larger font and enough row height for editors and combo
+    # boxes to remain readable.
+    table_font = QFont(table.font())
+    table_font.setPixelSize(_GLOSSARY_FONT_PX)
+    table.setFont(table_font)
+    header_font = QFont(table.horizontalHeader().font())
+    header_font.setPixelSize(_GLOSSARY_HEADER_FONT_PX)
+    table.horizontalHeader().setFont(header_font)
+    table.horizontalHeader().setMinimumHeight(40)
+    table.verticalHeader().setDefaultSectionSize(_GLOSSARY_ROW_HEIGHT)
+    table.verticalHeader().setMinimumSectionSize(_GLOSSARY_ROW_HEIGHT)
+    table.setStyleSheet(
+        f"""
+        QTableWidget {{ font-size: {_GLOSSARY_FONT_PX}px; }}
+        QTableWidget::item {{ padding: 4px 6px; }}
+        QHeaderView::section {{ font-size: {_GLOSSARY_HEADER_FONT_PX}px; padding: 6px; }}
+        QComboBox {{ font-size: {_GLOSSARY_FONT_PX}px; padding: 2px 6px; }}
+        QComboBox QAbstractItemView {{ font-size: {_GLOSSARY_FONT_PX}px; padding: 4px 6px; }}
+        """
+    )
     table.setAlternatingRowColors(True)
     table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
     table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -65,6 +92,17 @@ def _make_table(headers: list[str], widths: list[int]) -> QTableWidget:
         header.setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
         table.setColumnWidth(column, width)
     return table
+
+
+def _make_category_combo(category: str = "专名") -> QComboBox:
+    combo = QComboBox()
+    combo.addItems(list(GLOSSARY_CATEGORIES))
+    combo.setCurrentText(category if category in GLOSSARY_CATEGORIES else "专名")
+    combo.setMinimumHeight(_GLOSSARY_COMBO_MIN_HEIGHT)
+    combo_font = QFont(combo.font())
+    combo_font.setPixelSize(_GLOSSARY_FONT_PX)
+    combo.setFont(combo_font)
+    return combo
 
 
 class GlossaryTableDialog(QDialog):
@@ -120,11 +158,7 @@ class GlossaryTableDialog(QDialog):
         canonical.setData(Qt.ItemDataRole.UserRole, term.id)
         self.table.setItem(row, 0, canonical)
         self.table.setItem(row, 1, QTableWidgetItem(_join_variants(term.variants)))
-        category = QComboBox()
-        for item in GLOSSARY_CATEGORIES:
-            category.addItem(item)
-        category.setCurrentText(term.category if term.category in GLOSSARY_CATEGORIES else "专名")
-        self.table.setCellWidget(row, 2, category)
+        self.table.setCellWidget(row, 2, _make_category_combo(term.category))
         self.table.setItem(row, 3, QTableWidgetItem(term.note))
 
     def _add_row(self) -> None:
@@ -134,10 +168,7 @@ class GlossaryTableDialog(QDialog):
         canonical.setData(Qt.ItemDataRole.UserRole, "")
         self.table.setItem(row, 0, canonical)
         self.table.setItem(row, 1, QTableWidgetItem(""))
-        category = QComboBox()
-        for item in GLOSSARY_CATEGORIES:
-            category.addItem(item)
-        self.table.setCellWidget(row, 2, category)
+        self.table.setCellWidget(row, 2, _make_category_combo())
         self.table.setItem(row, 3, QTableWidgetItem(""))
         self.table.setCurrentCell(row, 0)
         self.table.editItem(self.table.item(row, 0))
@@ -311,11 +342,7 @@ class TranslationGlossaryDialog(QDialog):
         canonical = QTableWidgetItem(term.canonical)
         canonical.setData(Qt.ItemDataRole.UserRole, term.id)
         self.table.setItem(row, 0, canonical)
-        category = QComboBox()
-        for item in GLOSSARY_CATEGORIES:
-            category.addItem(item)
-        category.setCurrentText(term.category if term.category in GLOSSARY_CATEGORIES else "专名")
-        self.table.setCellWidget(row, 1, category)
+        self.table.setCellWidget(row, 1, _make_category_combo(term.category))
         self.table.setItem(row, 2, QTableWidgetItem(term.translation_for(self.target_language)))
         fixed = QTableWidgetItem("")
         fixed.setFlags(
@@ -336,10 +363,7 @@ class TranslationGlossaryDialog(QDialog):
         canonical = QTableWidgetItem("")
         canonical.setData(Qt.ItemDataRole.UserRole, "")
         self.table.setItem(row, 0, canonical)
-        category = QComboBox()
-        for item in GLOSSARY_CATEGORIES:
-            category.addItem(item)
-        self.table.setCellWidget(row, 1, category)
+        self.table.setCellWidget(row, 1, _make_category_combo())
         self.table.setItem(row, 2, QTableWidgetItem(""))
         fixed = QTableWidgetItem("")
         fixed.setFlags(
