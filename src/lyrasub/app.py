@@ -54,6 +54,9 @@ QLabel { background: transparent; }
 #inspectorPanel { background: #151d2a; border-left: 1px solid #263349; }
 #inspectorTitle { font-size: 16px; font-weight: 700; color: #f4f8ff; }
 #audioPreviewPanel { background: #0d1622; border: 1px solid #2e536e; border-radius: 8px; }
+#timelinePanel { background: #0d1622; border: 1px solid #2e536e; border-radius: 8px; }
+#timelinePanel QPushButton { padding: 4px 8px; min-height: 16px; }
+#timelineView { background: #0b121c; border: 1px solid #263b54; border-radius: 5px; }
 #subtitlePreviewText { background: #07101a; border: 1px solid #27445c; border-left: 4px solid #48b6d7; border-radius: 6px; color: #f6fbff; font-size: 18px; font-weight: 700; padding: 10px 18px; }
 QSlider::groove:horizontal { height: 6px; border-radius: 3px; background: #26384d; }
 QSlider::sub-page:horizontal { border-radius: 3px; background: #2d91b5; }
@@ -76,6 +79,10 @@ QScrollBar:vertical { background: #111722; width: 11px; margin: 2px; }
 QScrollBar::handle:vertical { background: #3a506e; min-height: 28px; border-radius: 5px; }
 QScrollBar::handle:vertical:hover { background: #52729b; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar:horizontal { background: #111722; height: 11px; margin: 2px; }
+QScrollBar::handle:horizontal { background: #3a506e; min-width: 28px; border-radius: 5px; }
+QScrollBar::handle:horizontal:hover { background: #52729b; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
 QCheckBox { color: #dce7f6; spacing: 7px; }
 QCheckBox::indicator { width: 15px; height: 15px; border: 1px solid #4a607d; border-radius: 3px; background: #101722; }
 QCheckBox::indicator:checked { background: #2e91b5; border-color: #5cc0e2; }

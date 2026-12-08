@@ -11,8 +11,8 @@ from time import monotonic
 from typing import Any
 from uuid import uuid4
 
-from PySide6.QtCore import QSettings, Qt, QThread, QTimer, QUrl
-from PySide6.QtGui import QAction, QColor, QKeySequence
+from PySide6.QtCore import QPoint, QSettings, Qt, QThread, QTimer, QUrl
+from PySide6.QtGui import QAction, QColor, QKeySequence, QUndoStack
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
@@ -118,6 +118,13 @@ from .segmentation import segment_locally
 from .srt_export import export_srt, format_srt_time, subtitle_output_text, validate_entries
 from .tasks import MainThreadTaskBridge, TaskCancelledError, TaskWorker
 from .text_normalization import to_simplified_chinese
+from .timeline_ui import (
+    TimelinePanel,
+    TimelineView,
+    TimingEditCommand,
+    WaveformData,
+    WaveformProvider,
+)
 from .transcription import LocalTranscriber, TranscriptionResult
 from .translation import (
     TranslationRecord,
@@ -728,6 +735,9 @@ class MainWindow(QMainWindow):
         self._project_dirty = False
         self._draft_restored = False
         self._timeline_scrubbing = False
+        self.timeline_undo_stack = QUndoStack(self)
+        self._waveform_request_signature = ""
+        self._timeline_syncing = False
         self._preview_active_row: int | None = None
         self._preview_loaded_path = ""
         self._preview_binding_signature = ""
@@ -1345,8 +1355,54 @@ class MainWindow(QMainWindow):
         output_controls.addStretch(1)
         layout.addLayout(output_controls)
         layout.addWidget(self.review_summary)
+        view_controls = QHBoxLayout()
+        view_controls.addWidget(QLabel("校对视图"))
+        self.review_view_mode = QComboBox()
+        self.review_view_mode.addItem("表格视图（原有编辑模式）", "table")
+        self.review_view_mode.addItem("卷帘时间轴", "timeline")
+        self.review_view_mode.addItem("分屏（表格 + 时间轴）", "split")
+        self.review_view_mode.setToolTip(
+            "表格视图保留原有的双击、右键和时间码编辑；时间轴可直接拖动字幕块和修剪边缘。"
+        )
+        self.review_view_mode.currentIndexChanged.connect(self._review_view_mode_changed)
+        view_controls.addWidget(self.review_view_mode)
+        view_controls.addWidget(
+            QLabel(
+                "时间轴：拖动块体移动 · 拖左右边缘修剪 · 双击编辑 · 右键拆分/合并",
+                objectName="mutedLabel",
+            )
+        )
+        view_controls.addStretch(1)
+        layout.addLayout(view_controls)
         self.review_table = self._make_entry_table(readonly=True)
-        layout.addWidget(self.review_table, 1)
+        self.review_table.setMinimumHeight(260)
+        self.review_table.itemSelectionChanged.connect(self._on_review_table_selection_changed)
+        self.timeline_view = TimelineView(self)
+        self.timeline_view.set_timing_fence_provider(self._timeline_timing_fence)
+        self.timeline_view.set_timing_validate_handler(self._validate_timeline_timing)
+        self.timeline_view.set_timing_commit_handler(self._commit_timeline_timing)
+        self.timeline_view.seek_requested.connect(self._seek_timeline_position)
+        self.timeline_view.entry_selected.connect(self._on_timeline_entry_selected)
+        self.timeline_view.entry_activated.connect(self._on_timeline_entry_activated)
+        self.timeline_view.entry_translation_activated.connect(
+            self._on_timeline_translation_activated
+        )
+        self.timeline_view.context_menu_requested.connect(self._show_timeline_context_menu)
+        self.timeline_panel = TimelinePanel(self.timeline_view, self)
+        self.timeline_panel.set_undo_stack(self.timeline_undo_stack)
+        self.timeline_panel.waveform_reload_requested.connect(self._reload_timeline_waveform)
+        self.timeline_panel.setVisible(False)
+        self.review_view_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.review_view_splitter.setChildrenCollapsible(False)
+        self.review_view_splitter.addWidget(self.review_table)
+        self.review_view_splitter.addWidget(self.timeline_panel)
+        self.review_view_splitter.setStretchFactor(0, 3)
+        self.review_view_splitter.setStretchFactor(1, 2)
+        self.review_view_splitter.setSizes([420, 260])
+        layout.addWidget(self.review_view_splitter, 1)
+        self.waveform_provider = WaveformProvider(self)
+        self.waveform_provider.ready.connect(self._on_timeline_waveform_ready)
+        self.waveform_provider.failed.connect(self._on_timeline_waveform_failed)
 
         preview = QFrame()
         preview.setObjectName("audioPreviewPanel")
@@ -1419,12 +1475,239 @@ class MainWindow(QMainWindow):
         preview_layout.addLayout(transport)
         preview_layout.addWidget(
             QLabel(
-                "提示：右键或双击表格可编辑字幕和时间；调整全局偏移量后，预览字幕会同步提前或延后。",
+                "提示：右键或双击表格/时间轴字幕块可编辑字幕和时间；"
+                "调整全局偏移量后，预览字幕会同步提前或延后。",
                 objectName="mutedLabel",
             )
         )
         layout.addWidget(preview)
         return page
+
+    def _review_view_mode_changed(self, _index: int) -> None:
+        if not hasattr(self, "timeline_panel"):
+            return
+        mode = str(self.review_view_mode.currentData() or "table")
+        if mode == "timeline":
+            self.review_table.setVisible(False)
+            self.timeline_panel.setVisible(True)
+            self.review_view_splitter.setSizes([0, 1])
+            self._fit_timeline_if_needed()
+            self.timeline_view.setFocus()
+        elif mode == "split":
+            self.review_table.setVisible(True)
+            self.timeline_panel.setVisible(True)
+            self.review_view_splitter.setSizes([1, 1])
+            self._fit_timeline_if_needed()
+        else:
+            self.review_table.setVisible(True)
+            self.timeline_panel.setVisible(False)
+            self.review_view_splitter.setSizes([1, 0])
+        self.timeline_view.update()
+
+    def _fit_timeline_if_needed(self) -> None:
+        if not hasattr(self, "timeline_view"):
+            return
+        if (
+            self.timeline_view.timeline_duration > 60_000
+            and abs(self.timeline_view.pixels_per_second - 100.0) < 0.01
+        ):
+            self.timeline_view.fit_duration()
+
+    def _on_review_table_selection_changed(self) -> None:
+        if self._table_refreshing or self._timeline_syncing:
+            return
+        row = self.review_table.currentRow()
+        if row < 0:
+            return
+        self._timeline_syncing = True
+        try:
+            self.timeline_view.select_entry(
+                row, emit=False, ensure_visible=self.review_table.hasFocus()
+            )
+        finally:
+            self._timeline_syncing = False
+
+    def _on_timeline_entry_selected(self, row: int) -> None:
+        if self._timeline_syncing or row < 0:
+            return
+        self._timeline_syncing = True
+        try:
+            if row < self.review_table.rowCount():
+                self.review_table.selectRow(row)
+                item = self.review_table.item(row, 1)
+                if item is not None:
+                    self.review_table.scrollToItem(
+                        item, QAbstractItemView.ScrollHint.PositionAtCenter
+                    )
+            if row < self.entry_table.rowCount():
+                self.entry_table.selectRow(row)
+            self.timeline_view.select_entry(row, emit=False, ensure_visible=True)
+        finally:
+            self._timeline_syncing = False
+
+    def _seek_timeline_position(self, position_ms: int) -> None:
+        position = max(0, int(position_ms))
+        self.audio_player.setPosition(position)
+        self.preview_timeline.setValue(position)
+        self.timeline_view.set_position(position)
+        self._update_preview_subtitle(position, scroll=False)
+
+    def _on_timeline_entry_activated(self, row: int) -> None:
+        self._edit_entry_text_dialog(row)
+
+    def _on_timeline_translation_activated(self, row: int) -> None:
+        self._edit_entry_translation_dialog(row)
+
+    def _show_timeline_context_menu(self, row: int, global_pos: QPoint) -> None:
+        if not self._select_entry_row(row):
+            return
+        self._timeline_syncing = True
+        try:
+            self.review_table.selectRow(row)
+        finally:
+            self._timeline_syncing = False
+        menu = QMenu(self)
+        edit_action = menu.addAction("修改原文字幕…")
+        translation_action = menu.addAction("修改译文…")
+        menu.addSeparator()
+        timing_action = menu.addAction("调整起止时间…")
+        split_action = menu.addAction("拆分为两条")
+        merge_action = menu.addAction("与下一条合并")
+        insert_action = menu.addAction("插入下一行…")
+        menu.addSeparator()
+        confirm_action = menu.addAction("确认已人工复核")
+        chosen = menu.exec(global_pos)
+        if chosen is edit_action:
+            self._edit_entry_text_dialog(row)
+        elif chosen is translation_action:
+            self._edit_entry_translation_dialog(row)
+        elif chosen is timing_action:
+            self._edit_entry_timing_dialog(row)
+        elif chosen is split_action:
+            self.split_selected_entry(auto_apply=True)
+        elif chosen is merge_action:
+            self.merge_selected_entry(auto_apply=True)
+        elif chosen is insert_action:
+            self.insert_subtitle_after_row(row)
+        elif chosen is confirm_action:
+            self.confirm_selected_review()
+
+    def _timeline_timing_fence(self, row: int) -> tuple[int, int | None, int | None, int | None]:
+        if row < 0 or row >= len(self.project.entries):
+            return 0, None, None, None
+        return self._entry_timing_fence(row)
+
+    def _validate_timeline_timing(self, row: int, start_ms: int, end_ms: int) -> str | None:
+        return self._validate_entry_timing(row, start_ms, end_ms)
+
+    def _commit_timeline_timing(self, row: int, start_ms: int, end_ms: int) -> bool:
+        if row < 0 or row >= len(self.project.entries):
+            return False
+        error = self._validate_entry_timing(row, start_ms, end_ms)
+        if error:
+            self.statusBar().showMessage(f"时间未保存：{error}", 7000)
+            return False
+        entry = self.project.entries[row]
+        old_start = entry.effective_start_ms or 0
+        old_end = entry.effective_end_ms or old_start + 1
+        if old_start == start_ms and old_end == end_ms:
+            return True
+        command = TimingEditCommand(
+            self._apply_timeline_timing,
+            entry.id,
+            old_start,
+            old_end,
+            start_ms,
+            end_ms,
+            label=f"调整第 {row + 1} 条字幕时间",
+        )
+        self.timeline_undo_stack.push(command)
+        return True
+
+    def _apply_timeline_timing(self, entry_id: str, start_ms: int, end_ms: int) -> None:
+        entry = next((item for item in self.project.entries if item.id == entry_id), None)
+        if entry is None:
+            return
+        entry.manual_start_ms = max(0, int(start_ms))
+        entry.manual_end_ms = max(1, int(end_ms))
+        entry.review_confirmed = True
+        self._refresh_all()
+        self._mark_dirty()
+        row = next(
+            (index for index, item in enumerate(self.project.entries) if item.id == entry_id),
+            -1,
+        )
+        if row >= 0:
+            self._timeline_syncing = True
+            try:
+                self.review_table.selectRow(row)
+                self.timeline_view.select_entry(row, emit=False, ensure_visible=True)
+            finally:
+                self._timeline_syncing = False
+        label = f"第 {row + 1} 条" if row >= 0 else "字幕"
+        self.statusBar().showMessage(
+            f"已保存{label}时间：{self._format_preview_time(start_ms)}–"
+            f"{self._format_preview_time(end_ms)}。",
+            6000,
+        )
+
+    def _sync_timeline_view(self) -> None:
+        if not hasattr(self, "timeline_view"):
+            return
+        duration = self.project.source.duration_ms or self.audio_player.duration() or 0
+        self.timeline_view.set_offset_ms(self.project.settings.offset_ms)
+        self.timeline_view.set_entries(self.project.entries)
+        self.timeline_view.set_duration(max(0, duration))
+        self.timeline_view.set_position(self.audio_player.position())
+        self.timeline_view.set_playing(
+            self.audio_player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        )
+        self._request_timeline_waveform()
+
+    def _timeline_audio_path(self) -> str:
+        source = self.project.source.path.strip()
+        if self.project.settings.preview_audio_source == PreviewAudioSource.RECOGNITION and source:
+            return source
+        return self._preview_media_path() or source
+
+    def _request_timeline_waveform(self, *, force: bool = False) -> None:
+        if not hasattr(self, "timeline_view"):
+            return
+        path = self._timeline_audio_path()
+        if not path or not Path(path).is_file():
+            self.timeline_view.set_waveform_status("empty", "导入媒体后显示声音波形")
+            self._waveform_request_signature = ""
+            return
+        try:
+            stat = Path(path).stat()
+            signature = f"{Path(path).resolve()}|{stat.st_size}|{stat.st_mtime_ns}"
+        except OSError:
+            self.timeline_view.set_waveform_status("error", "媒体文件不可用，无法生成波形")
+            return
+        if not force and signature == self._waveform_request_signature:
+            return
+        self._waveform_request_signature = signature
+        self.timeline_view.set_waveform_status("loading", "正在后台生成声音波形…")
+        self.waveform_provider.load(path, force=force)
+
+    def _reload_timeline_waveform(self) -> None:
+        self._waveform_request_signature = ""
+        self._request_timeline_waveform(force=True)
+
+    def _on_timeline_waveform_ready(self, data: object) -> None:
+        if not isinstance(data, WaveformData) or not hasattr(self, "timeline_view"):
+            return
+        self.timeline_view.set_waveform(data)
+        self.timeline_view.set_duration(max(self.timeline_view.timeline_duration, data.duration_ms))
+        self.statusBar().showMessage(
+            f"声音波形已生成：{data.bucket_ms} ms 峰值，约 {data.bucket_count} 个分桶。", 5000
+        )
+
+    def _on_timeline_waveform_failed(self, message: str) -> None:
+        if not hasattr(self, "timeline_view"):
+            return
+        self.timeline_view.set_waveform_status("error", f"波形不可用：{message}")
+        self.statusBar().showMessage(f"波形生成失败，仍可编辑字幕时间：{message}", 7000)
 
     def _build_merge_page(self) -> QWidget:
         page, layout = self._page_shell(
@@ -2931,6 +3214,15 @@ class MainWindow(QMainWindow):
     def _refresh_tables(self) -> None:
         self._fill_table(self.entry_table)
         self._fill_table(self.review_table, shifted=True)
+        if hasattr(self, "timeline_view"):
+            selected_row = self.timeline_view.selected_index
+            self._sync_timeline_view()
+            if 0 <= selected_row < self.review_table.rowCount():
+                self._timeline_syncing = True
+                try:
+                    self.review_table.selectRow(selected_row)
+                finally:
+                    self._timeline_syncing = False
 
     def import_audio(self) -> None:
         path = self._open_file_dialog(
@@ -3806,6 +4098,7 @@ class MainWindow(QMainWindow):
         known = {anchor.id for anchor in self.project.anchors}
         self.project.anchors.extend(anchor for anchor in generated if anchor.id not in known)
         self.project.entries = entries
+        self.timeline_undo_stack.clear()
         self._refresh_all()
         self._mark_dirty()
 
@@ -4018,6 +4311,7 @@ class MainWindow(QMainWindow):
                 entry.review_confirmed = prior.review_confirmed
                 entry.force_confirmed = prior.force_confirmed
         self.project.entries = entries
+        self.timeline_undo_stack.clear()
         self._refresh_all()
         self._mark_dirty()
         self.statusBar().showMessage(
@@ -4114,6 +4408,7 @@ class MainWindow(QMainWindow):
             self.preview_duration_label.setText("00:00:00.000")
             self.preview_status_label.setText("导入 MP3、WAV 或 MP4 后可预览")
             self.preview_subtitle_label.setText("当前字幕将在这里叠加显示")
+            self._request_timeline_waveform()
             return
         if binding_signature == self._preview_binding_signature:
             return
@@ -4182,6 +4477,7 @@ class MainWindow(QMainWindow):
             )
         self.preview_status_label.setText(f"{media_note}：{source_path.name}")
         self.preview_subtitle_label.setText("点击播放，或拖动时间轴预览字幕。")
+        self._request_timeline_waveform()
 
     def open_video_preview(self) -> None:
         if not self._is_video_source() or not self._preview_loaded_path:
@@ -4293,6 +4589,8 @@ class MainWindow(QMainWindow):
         if not self._timeline_scrubbing:
             self.preview_timeline.setValue(position_ms)
             self._update_preview_subtitle(position_ms)
+        if hasattr(self, "timeline_view"):
+            self.timeline_view.set_position(position_ms)
         dialog = self.video_preview_dialog
         if dialog is not None and not self._video_preview_scrubbing:
             dialog.timeline.setValue(position_ms)
@@ -4302,6 +4600,8 @@ class MainWindow(QMainWindow):
         self.preview_timeline.setRange(0, max(0, duration_ms))
         self.preview_duration_label.setText(self._format_preview_time(duration_ms))
         self.preview_timeline.setEnabled(duration_ms > 0)
+        if hasattr(self, "timeline_view"):
+            self.timeline_view.set_duration(duration_ms)
         if self.video_preview_dialog is not None:
             self.video_preview_dialog.timeline.setRange(0, max(0, duration_ms))
             self.video_preview_dialog.duration_label.setText(self._format_preview_time(duration_ms))
@@ -4309,6 +4609,8 @@ class MainWindow(QMainWindow):
     def _preview_playback_state_changed(self, state: QMediaPlayer.PlaybackState) -> None:
         playing = state == QMediaPlayer.PlaybackState.PlayingState
         self.preview_play_button.setText("暂停" if playing else "播放")
+        if hasattr(self, "timeline_view"):
+            self.timeline_view.set_playing(playing)
         if self.project.settings.preview_audio_source == PreviewAudioSource.RECOGNITION:
             if playing:
                 self.preview_sync_audio_player.play()
@@ -4413,6 +4715,7 @@ class MainWindow(QMainWindow):
         self._refresh_tables()
         self._refresh_risk()
         self._update_preview_subtitle(self.audio_player.position(), scroll=False)
+        self.timeline_view.set_offset_ms(value)
         self._mark_dirty()
 
     def show_validation(self) -> None:
@@ -4506,6 +4809,7 @@ class MainWindow(QMainWindow):
         self.project = SubtitleProject(app_version=VERSION)
         self.project_path = None
         self._draft_restored = False
+        self.timeline_undo_stack.clear()
         self.original_editor.clear()
         self.cleanup_source_editor.clear()
         self.cleaned_editor.clear()
@@ -4583,6 +4887,7 @@ class MainWindow(QMainWindow):
         self.project = recovery or loaded
         self.project_path = project_path
         self._draft_restored = False
+        self.timeline_undo_stack.clear()
         self._populate_editors_from_project()
         if self.project.draft.captured_at:
             restored_page = min(self.project.draft.active_page, self.pages.count() - 1)
@@ -4826,6 +5131,8 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         if self._confirm_discard_if_needed("退出"):
+            if hasattr(self, "waveform_provider"):
+                self.waveform_provider.shutdown()
             event.accept()
         else:
             event.ignore()
