@@ -7,7 +7,8 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication
 
@@ -51,6 +52,25 @@ def _timeline(entry: SubtitleEntry, duration_ms: int = 10_000) -> TimelineView:
     view.show()
     app.processEvents()
     return view
+
+
+def _send_wheel(
+    view: TimelineView,
+    position: QPointF,
+    delta: int,
+    modifiers: Qt.KeyboardModifier = Qt.KeyboardModifier.NoModifier,
+) -> None:
+    event = QWheelEvent(
+        position,
+        QPointF(view.mapToGlobal(position.toPoint())),
+        QPoint(0, 0),
+        QPoint(0, delta),
+        Qt.MouseButton.NoButton,
+        modifiers,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    view.wheelEvent(event)
 
 
 def test_compute_waveform_and_sidecar_cache_round_trip(tmp_path: Path) -> None:
@@ -115,6 +135,70 @@ def test_timeline_time_mapping_zoom_and_follow_state() -> None:
         assert view.scroll_ms == 10_000
         assert follow.count() == 1
         assert follow.at(0)[0] is False
+    finally:
+        view.close()
+
+
+def test_timeline_wheel_zooms_at_pointer_and_shift_wheel_pans() -> None:
+    _app()
+    view = _timeline(SubtitleEntry(text="滚轮", start_ms=1_000, end_ms=4_000))
+    try:
+        anchor_x = view.GUTTER_WIDTH + 400
+        anchor_ms = view.x_to_ms(anchor_x)
+        old_scale = view.pixels_per_second
+        _send_wheel(view, QPointF(anchor_x, 150), 120)
+        assert view.pixels_per_second > old_scale
+        assert abs(view.x_to_ms(anchor_x) - anchor_ms) <= 2
+
+        view.fit_duration()
+        view.zoom_in()
+        view._scroll_to(0)
+        _send_wheel(view, QPointF(anchor_x, 150), -120, Qt.KeyboardModifier.ShiftModifier)
+        assert view.scroll_ms > 0
+
+        old_scale = view.pixels_per_second
+        _send_wheel(view, QPointF(anchor_x, 150), 120, Qt.KeyboardModifier.ControlModifier)
+        assert view.pixels_per_second > old_scale
+    finally:
+        view.close()
+
+
+def test_timeline_hover_card_shows_full_text_and_hides_when_leaving() -> None:
+    app = _app()
+    original = "这是一个很长的原文，用于确认悬浮卡片会显示完整内容而不是省略号。"
+    translation = "This is a long translation shown in full inside the hover card."
+    view = _timeline(
+        SubtitleEntry(
+            text=original,
+            translation_text=translation,
+            start_ms=1_000,
+            end_ms=5_000,
+        )
+    )
+    try:
+        rect = view._block_rect(0)
+        assert rect is not None
+        position = QPoint(int(rect.center().x()), int(rect.center().y()))
+        QTest.mouseMove(view, position)
+        app.processEvents()
+        assert view._hover_index == 0
+        assert view._hover_pos is not None
+        card = view._hover_card_rect()
+        assert card is not None
+        assert card.width() <= 460
+        assert card.left() >= 8
+        assert card.right() <= view.width() - 8
+        texts = [text for _font, _color, text in view._hover_card_blocks(0)]
+        assert "第 1 条" in texts[0]
+        assert original in texts
+        assert translation in texts
+        assert not view.grab().isNull()
+
+        QTest.mouseMove(view, QPoint(10, 10))
+        app.processEvents()
+        assert view._hover_index == -1
+        assert view._hover_pos is None
+        assert view._hover_card_rect() is None
     finally:
         view.close()
 

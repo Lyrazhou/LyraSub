@@ -6,7 +6,7 @@ import csv
 from pathlib import Path
 from uuid import uuid4
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QAbstractItemModel, QLocale, QModelIndex, Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -19,6 +19,8 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -53,7 +55,7 @@ def _join_variants(variants: list[str]) -> str:
     return "、".join(item.strip() for item in variants if item.strip())
 
 
-def _make_table(headers: list[str], widths: list[int]) -> QTableWidget:
+def _make_table(headers: list[str], widths: list[int], *, category_column: int = 2) -> QTableWidget:
     table = QTableWidget(0, len(headers))
     table.setHorizontalHeaderLabels(headers)
     table.verticalHeader().setVisible(False)
@@ -86,7 +88,13 @@ def _make_table(headers: list[str], widths: list[int]) -> QTableWidget:
         QAbstractItemView.EditTrigger.DoubleClicked
         | QAbstractItemView.EditTrigger.EditKeyPressed
         | QAbstractItemView.EditTrigger.AnyKeyPressed
+        | QAbstractItemView.EditTrigger.SelectedClicked
     )
+    # Keep the category column editable with a combo box, but create the editor
+    # only while it is open.  Persistent cell widgets inside a QTableWidget are
+    # known to make Chinese/Korean IME input in neighbouring cells unstable on
+    # Windows; this delegate avoids that failure mode entirely.
+    table.setItemDelegateForColumn(category_column, _CategoryDelegate(table))
     header = table.horizontalHeader()
     for column, width in enumerate(widths):
         header.setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
@@ -94,8 +102,8 @@ def _make_table(headers: list[str], widths: list[int]) -> QTableWidget:
     return table
 
 
-def _make_category_combo(category: str = "专名") -> QComboBox:
-    combo = QComboBox()
+def _make_category_combo(category: str = "专名", parent: QWidget | None = None) -> QComboBox:
+    combo = QComboBox(parent)
     combo.addItems(list(GLOSSARY_CATEGORIES))
     combo.setCurrentText(category if category in GLOSSARY_CATEGORIES else "专名")
     combo.setMinimumHeight(_GLOSSARY_COMBO_MIN_HEIGHT)
@@ -103,6 +111,43 @@ def _make_category_combo(category: str = "专名") -> QComboBox:
     combo_font.setPixelSize(_GLOSSARY_FONT_PX)
     combo.setFont(combo_font)
     return combo
+
+
+def _make_category_item(category: str) -> QTableWidgetItem:
+    item = QTableWidgetItem(category if category in GLOSSARY_CATEGORIES else "专名")
+    item.setToolTip("单击选择类别。")
+    return item
+
+
+class _CategoryDelegate(QStyledItemDelegate):
+    """Provide an on-demand category combo editor without persistent cell widgets."""
+
+    def createEditor(
+        self, parent: QWidget, option: QStyleOptionViewItem, index: QModelIndex
+    ) -> QWidget:
+        del option
+        category = str(index.data(Qt.ItemDataRole.EditRole) or "专名")
+        return _make_category_combo(category, parent)
+
+    def setEditorData(self, editor: QWidget, index: QModelIndex) -> None:  # noqa: N802
+        if isinstance(editor, QComboBox):
+            editor.setCurrentText(str(index.data(Qt.ItemDataRole.EditRole) or "专名"))
+
+    def setModelData(  # noqa: N802
+        self, editor: QWidget, model: QAbstractItemModel, index: QModelIndex
+    ) -> None:
+        if isinstance(editor, QComboBox):
+            model.setData(index, editor.currentText(), Qt.ItemDataRole.EditRole)
+
+    def updateEditorGeometry(  # noqa: N802
+        self, editor: QWidget, option: QStyleOptionViewItem, index: QModelIndex
+    ) -> None:
+        del index
+        editor.setGeometry(option.rect)
+
+    def displayText(self, value: object, locale: QLocale) -> str:
+        text = super().displayText(value, locale)
+        return f"{text}  ▾" if text else text
 
 
 class GlossaryTableDialog(QDialog):
@@ -158,7 +203,7 @@ class GlossaryTableDialog(QDialog):
         canonical.setData(Qt.ItemDataRole.UserRole, term.id)
         self.table.setItem(row, 0, canonical)
         self.table.setItem(row, 1, QTableWidgetItem(_join_variants(term.variants)))
-        self.table.setCellWidget(row, 2, _make_category_combo(term.category))
+        self.table.setItem(row, 2, _make_category_item(term.category))
         self.table.setItem(row, 3, QTableWidgetItem(term.note))
 
     def _add_row(self) -> None:
@@ -168,7 +213,7 @@ class GlossaryTableDialog(QDialog):
         canonical.setData(Qt.ItemDataRole.UserRole, "")
         self.table.setItem(row, 0, canonical)
         self.table.setItem(row, 1, QTableWidgetItem(""))
-        self.table.setCellWidget(row, 2, _make_category_combo())
+        self.table.setItem(row, 2, _make_category_item("专名"))
         self.table.setItem(row, 3, QTableWidgetItem(""))
         self.table.setCurrentCell(row, 0)
         self.table.editItem(self.table.item(row, 0))
@@ -186,10 +231,8 @@ class GlossaryTableDialog(QDialog):
             note_item = self.table.item(row, 3)
             canonical = canonical_item.text().strip() if canonical_item else ""
             variants = _split_variants(variants_item.text() if variants_item else "")
-            category_widget = self.table.cellWidget(row, 2)
-            category = (
-                category_widget.currentText() if isinstance(category_widget, QComboBox) else "专名"
-            )
+            category_item = self.table.item(row, 2)
+            category = category_item.text().strip() if category_item else "专名"
             note = note_item.text().strip() if note_item else ""
             if not canonical and not variants and not note:
                 continue
@@ -208,6 +251,10 @@ class GlossaryTableDialog(QDialog):
         return terms
 
     def accept(self) -> None:
+        # The OK button may be clicked while a delegate editor is still open.
+        # Move the current cell first so Qt commits that editor before reading.
+        if self.table.state() == QAbstractItemView.State.EditingState:
+            self.table.setCurrentCell(self.table.currentRow(), 0)
         terms = self._terms_from_table()
         errors = validate_glossary_terms(terms)
         if errors:
@@ -312,6 +359,7 @@ class TranslationGlossaryDialog(QDialog):
         self.table = _make_table(
             ["术语", "类别", "译法（留空=仅标记）", "固定"],
             [230, 130, 410, 70],
+            category_column=1,
         )
         layout.addWidget(self.table, 1)
         actions = QHBoxLayout()
@@ -342,7 +390,7 @@ class TranslationGlossaryDialog(QDialog):
         canonical = QTableWidgetItem(term.canonical)
         canonical.setData(Qt.ItemDataRole.UserRole, term.id)
         self.table.setItem(row, 0, canonical)
-        self.table.setCellWidget(row, 1, _make_category_combo(term.category))
+        self.table.setItem(row, 1, _make_category_item(term.category))
         self.table.setItem(row, 2, QTableWidgetItem(term.translation_for(self.target_language)))
         fixed = QTableWidgetItem("")
         fixed.setFlags(
@@ -363,7 +411,7 @@ class TranslationGlossaryDialog(QDialog):
         canonical = QTableWidgetItem("")
         canonical.setData(Qt.ItemDataRole.UserRole, "")
         self.table.setItem(row, 0, canonical)
-        self.table.setCellWidget(row, 1, _make_category_combo())
+        self.table.setItem(row, 1, _make_category_item("专名"))
         self.table.setItem(row, 2, QTableWidgetItem(""))
         fixed = QTableWidgetItem("")
         fixed.setFlags(
@@ -421,10 +469,8 @@ class TranslationGlossaryDialog(QDialog):
             canonical = canonical_item.text().strip() if canonical_item else ""
             if not canonical:
                 continue
-            category_widget = self.table.cellWidget(row, 1)
-            category = (
-                category_widget.currentText() if isinstance(category_widget, QComboBox) else "专名"
-            )
+            category_item = self.table.item(row, 1)
+            category = category_item.text().strip() if category_item else "专名"
             translation_item = self.table.item(row, 2)
             translation = translation_item.text().strip() if translation_item else ""
             fixed_item = self.table.item(row, 3)
@@ -444,6 +490,10 @@ class TranslationGlossaryDialog(QDialog):
         return terms
 
     def accept(self) -> None:
+        # The OK button may be clicked while a delegate editor is still open.
+        # Move the current cell first so Qt commits that editor before reading.
+        if self.table.state() == QAbstractItemView.State.EditingState:
+            self.table.setCurrentCell(self.table.currentRow(), 0)
         edited = self._terms_from_table()
         errors = validate_glossary_terms(edited)
         if errors:

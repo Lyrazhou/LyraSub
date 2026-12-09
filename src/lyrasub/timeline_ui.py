@@ -19,7 +19,7 @@ from pathlib import Path
 
 import av
 import numpy as np
-from PySide6.QtCore import QObject, QPoint, QPointF, QRectF, QSize, Qt, QThread, Signal
+from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QThread, Signal
 from PySide6.QtGui import (
     QColor,
     QContextMenuEvent,
@@ -420,6 +420,7 @@ class TimelineView(QWidget):
         self._waveform_message = "导入媒体后显示声音波形"
         self._drag: _DragState | None = None
         self._hover_index = -1
+        self._hover_pos: QPointF | None = None
         self._fence_provider: (
             Callable[[int], tuple[int, int | None, int | None, int | None]] | None
         ) = None
@@ -429,7 +430,7 @@ class TimelineView(QWidget):
         self._scroll_bar = QScrollBar(Qt.Orientation.Horizontal, self)
         self._scroll_bar.setObjectName("timelineScrollBar")
         self._scroll_bar.valueChanged.connect(self._on_scroll_value_changed)
-        self._scroll_bar.setToolTip("横向滚动时间轴；滚轮也可滚动，Ctrl+滚轮缩放。")
+        self._scroll_bar.setToolTip("横向滚动时间轴；在时间轴内滚轮缩放，Shift+滚轮平移。")
 
     # ------------------------------------------------------------------ setup
     def set_entries(self, entries: Sequence[SubtitleEntry]) -> None:
@@ -443,6 +444,9 @@ class TimelineView(QWidget):
             )
         else:
             self._selected_index = min(self._selected_index, len(self._entries) - 1)
+        if self._hover_index >= len(self._entries):
+            self._hover_index = -1
+            self._hover_pos = None
         self._update_scroll_range()
         self.update()
 
@@ -637,6 +641,108 @@ class TimelineView(QWidget):
             if rect is not None and rect.adjusted(-2, 0, 2, 0).contains(position):
                 return index
         return -1
+
+    # ------------------------------------------------------------ hover card
+    def _hover_card_blocks(self, index: int) -> list[tuple[QFont, QColor, str]]:
+        entry = self._entries[index]
+        title_font = QFont(self.font())
+        title_font.setPixelSize(13)
+        title_font.setBold(True)
+        label_font = QFont(self.font())
+        label_font.setPixelSize(12)
+        body_font = QFont(self.font())
+        body_font.setPixelSize(13)
+        start = self._display_start(entry) or 0
+        end = self._display_end(entry) or 0
+        return [
+            (
+                title_font,
+                COLOR_TEXT,
+                f"第 {index + 1} 条  ·  {format_timeline_time(start)} – {format_timeline_time(end)}",
+            ),
+            (label_font, COLOR_MUTED, "原文"),
+            (body_font, COLOR_TEXT, entry.text or "（空）"),
+            (label_font, COLOR_MUTED, "译文"),
+            (body_font, QColor("#e8ddff"), entry.translation_text or "（未翻译）"),
+        ]
+
+    def _hover_card_rect(self) -> QRectF | None:
+        if (
+            self._hover_index < 0
+            or self._hover_index >= len(self._entries)
+            or self._hover_pos is None
+            or self._drag is not None
+        ):
+            return None
+        block = self._block_rect(self._hover_index)
+        if block is None:
+            return None
+        width = min(460.0, max(260.0, self.width() - 24.0))
+        padding = 12.0
+        gap = 4.0
+        inner_width = max(1.0, width - padding * 2)
+        flags = (
+            int(Qt.TextFlag.TextWordWrap)
+            | int(Qt.AlignmentFlag.AlignLeft)
+            | int(Qt.AlignmentFlag.AlignTop)
+        )
+        blocks = self._hover_card_blocks(self._hover_index)
+        height = padding * 2
+        for font, _color, text in blocks:
+            bounds = QFontMetrics(font).boundingRect(
+                QRect(0, 0, int(inner_width), 100_000), flags, text or " "
+            )
+            height += bounds.height()
+        height += gap * (len(blocks) - 1)
+        available_height = max(1.0, self._content_height() - 16.0)
+        height = min(height, available_height)
+        x = min(
+            max(8.0, self._hover_pos.x() + 16.0),
+            max(8.0, self.width() - width - 8.0),
+        )
+        y = block.top() - height - 8.0
+        if y < 8.0:
+            y = block.bottom() + 8.0
+        if y + height > self._content_height() - 8.0:
+            y = max(8.0, self._content_height() - height - 8.0)
+        return QRectF(x, y, width, height)
+
+    def _paint_hover_card(self, painter: QPainter) -> None:
+        rect = self._hover_card_rect()
+        if rect is None or self._hover_index < 0:
+            return
+        padding = 12.0
+        gap = 4.0
+        painter.save()
+        painter.setClipRect(self.rect())
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(0, 0, 0, 90))
+        painter.drawRoundedRect(rect.translated(0, 3), 7, 7)
+        painter.setPen(QPen(COLOR_BLOCK_BORDER, 1))
+        painter.setBrush(QColor(15, 26, 40, 248))
+        painter.drawRoundedRect(rect, 7, 7)
+        inner = rect.adjusted(padding, padding, -padding, -padding)
+        painter.setClipRect(inner)
+        flags = (
+            int(Qt.TextFlag.TextWordWrap)
+            | int(Qt.AlignmentFlag.AlignLeft)
+            | int(Qt.AlignmentFlag.AlignTop)
+        )
+        y = inner.top()
+        for font, color, text in self._hover_card_blocks(self._hover_index):
+            metrics = QFontMetrics(font)
+            text_height = metrics.boundingRect(
+                QRect(0, 0, int(inner.width()), 100_000), flags, text or " "
+            ).height()
+            painter.setFont(font)
+            painter.setPen(color)
+            painter.drawText(
+                QRectF(inner.left(), y, inner.width(), text_height),
+                flags,
+                text,
+            )
+            y += text_height + gap
+        painter.restore()
 
     # --------------------------------------------------------------- scrolling
     def _update_scroll_range(self) -> None:
@@ -931,6 +1037,7 @@ class TimelineView(QWidget):
                 Qt.AlignmentFlag.AlignCenter,
                 "暂无字幕；完成识别或导入 SRT 后会在此显示。",
             )
+        self._paint_hover_card(painter)
 
     def _paint_ruler(self, painter: QPainter) -> None:
         ruler = QRectF(0, 0, self.width(), self.RULER_HEIGHT)
@@ -1152,6 +1259,8 @@ class TimelineView(QWidget):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802 - Qt override
         self.setFocus()
+        self._hover_index = -1
+        self._hover_pos = None
         if event.button() != Qt.MouseButton.LeftButton:
             super().mousePressEvent(event)
             return
@@ -1194,10 +1303,14 @@ class TimelineView(QWidget):
     def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802 - Qt override
         position = event.position()
         if self._drag is not None:
+            self._hover_index = -1
+            self._hover_pos = None
             self._update_drag(position.x())
+            self.update()
             return
         index = self._entry_at(position)
         self._hover_index = index
+        self._hover_pos = position if index >= 0 else None
         if index >= 0:
             rect = self._block_rect(index)
             if rect is not None and (
@@ -1207,17 +1320,16 @@ class TimelineView(QWidget):
                 self.setCursor(Qt.CursorShape.SizeHorCursor)
             else:
                 self.setCursor(Qt.CursorShape.OpenHandCursor)
-            entry = self._entries[index]
-            start = self._display_start(entry) or 0
-            end = self._display_end(entry) or 0
-            self.setToolTip(
-                f"第 {index + 1} 条 · {format_timeline_time(start)}–{format_timeline_time(end)}\n"
-                f"{entry.text}\n拖动块体移动；拖左右边缘修剪；双击编辑文字。"
-            )
         else:
             self.setCursor(Qt.CursorShape.ArrowCursor)
-            self.setToolTip("点击空白处定位播放头；拖动底部滚动条平移；Ctrl+滚轮缩放。")
         self.update()
+
+    def leaveEvent(self, event: object) -> None:  # noqa: N802 - Qt override
+        self._hover_index = -1
+        self._hover_pos = None
+        self.unsetCursor()
+        self.update()
+        super().leaveEvent(event)  # type: ignore[arg-type]
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802 - Qt override
         if event.button() == Qt.MouseButton.LeftButton and self._drag is not None:
@@ -1249,18 +1361,23 @@ class TimelineView(QWidget):
         super().contextMenuEvent(event)
 
     def wheelEvent(self, event: QWheelEvent) -> None:  # noqa: N802 - Qt override
-        if event.modifiers() & (
+        self._hover_index = -1
+        self._hover_pos = None
+        delta = event.angleDelta().y() or event.angleDelta().x()
+        if not delta:
+            event.ignore()
+            return
+        modifiers = event.modifiers()
+        if modifiers & Qt.KeyboardModifier.ShiftModifier and not modifiers & (
             Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier
         ):
-            if event.angleDelta().y() > 0:
-                self.zoom_in(event.position().x())
-            else:
-                self.zoom_out(event.position().x())
-            event.accept()
-            return
-        delta = event.angleDelta().y()
-        if delta:
-            self._scroll_to(self._scroll_ms - delta / 120.0 * self._visible_ms() * 0.10, user=True)
+            self._scroll_to(
+                self._scroll_ms - delta / 120.0 * self._visible_ms() * 0.10,
+                user=True,
+            )
+        else:
+            factor = 1.15 ** (delta / 120.0)
+            self._zoom_by(factor, event.position().x())
         event.accept()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 - Qt override
@@ -1332,6 +1449,7 @@ class TimelinePanel(QFrame):
         header = QHBoxLayout()
         header.setSpacing(8)
         title = QLabel("卷帘时间轴", objectName="subheading")
+        title.setToolTip("鼠标滚轮以指针为中心缩放；Shift+滚轮平移；悬停字幕块查看全文。")
         header.addWidget(title)
         self.position_label = QLabel("00:00:00.000")
         self.position_label.setObjectName("mutedLabel")

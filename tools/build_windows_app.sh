@@ -63,10 +63,10 @@ cat > "$ROOT/dist/LyraSub/release-manifest.json" <<'JSON'
 {
   "product": "LyraSub",
   "display_name": "弦字幕 Plus（LyraSub Plus）",
-  "version": "v261208A",
+  "version": "v261208B",
   "build_revision": 1,
   "baseline": false,
-  "release_note": "LyraSub Plus：05 校对页新增可编辑卷帘时间轴、声音波形与表格/时间轴/分屏切换。",
+  "release_note": "LyraSub Plus：修复术语表译法列中文输入卡死闪退；时间轴支持滚轮缩放、Shift+滚轮平移与悬停全文卡片。",
   "update_channel": "stable",
   "models_location": "%LOCALAPPDATA%\\LyraSub\\models"
 }

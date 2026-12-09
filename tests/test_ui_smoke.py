@@ -35,7 +35,7 @@ def test_main_window_builds_at_design_size() -> None:
     assert window.width() == 1600
     assert window.height() == 900
     assert "弦字幕 Plus（LyraSub Plus）" in window.windowTitle()
-    assert "v261208A" in window.windowTitle()
+    assert "v261208B" in window.windowTitle()
     assert window.nav.count() == 6
     assert window.pages.count() == 6
     assert "导入媒体" in window.nav.item(0).text()
@@ -259,10 +259,8 @@ def test_glossary_dialog_and_translation_glossary_share_terms() -> None:
     app.processEvents()
     assert glossary_dialog.table.font().pixelSize() >= 15
     assert glossary_dialog.table.rowHeight(0) >= 48
-    category = glossary_dialog.table.cellWidget(0, 2)
-    assert isinstance(category, QComboBox)
-    assert category.height() >= 34
-    assert category.font().pixelSize() >= 15
+    assert glossary_dialog.table.cellWidget(0, 2) is None
+    assert glossary_dialog.table.item(0, 2).text() == "人名"
     glossary_dialog.close()
 
     # Editing the recognition table must not wipe per-language translations.
@@ -283,10 +281,8 @@ def test_glossary_dialog_and_translation_glossary_share_terms() -> None:
     app.processEvents()
     assert translation_dialog.table.font().pixelSize() >= 15
     assert translation_dialog.table.rowHeight(0) >= 48
-    category = translation_dialog.table.cellWidget(0, 1)
-    assert isinstance(category, QComboBox)
-    assert category.height() >= 34
-    assert category.font().pixelSize() >= 15
+    assert translation_dialog.table.cellWidget(0, 1) is None
+    assert translation_dialog.table.item(0, 1).text() == "人名"
     translation_dialog.close()
 
     from lyrasub.glossary import apply_text_glossary
@@ -303,6 +299,107 @@ def test_glossary_dialog_and_translation_glossary_share_terms() -> None:
     assert preview_dialog.table.rowHeight(0) >= 48
     preview_dialog.close()
     window.close()
+
+
+def test_glossary_tables_use_on_demand_editors_without_cell_widgets() -> None:
+    from PySide6.QtGui import QInputMethodEvent
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QLineEdit, QStyleOptionViewItem
+
+    from lyrasub.glossary_ui import GlossaryTableDialog, TranslationGlossaryDialog
+
+    app = QApplication.instance() or QApplication([])
+    term = GlossaryTerm(
+        canonical="石头",
+        variants=["石頭"],
+        category="人名",
+        translations={"English（英语）": "ShiTou"},
+        fixed_languages=["English（英语）"],
+    )
+
+    glossary_dialog = GlossaryTableDialog(None, [term])
+    glossary_dialog.show()
+    app.processEvents()
+    try:
+        table = glossary_dialog.table
+        assert all(
+            table.cellWidget(row, column) is None
+            for row in range(table.rowCount())
+            for column in range(table.columnCount())
+        )
+        index = table.model().index(0, 2)
+        delegate = table.itemDelegateForColumn(2)
+        editor = delegate.createEditor(table.viewport(), QStyleOptionViewItem(), index)
+        assert isinstance(editor, QComboBox)
+        assert editor.height() >= 34
+        assert editor.font().pixelSize() >= 15
+        delegate.setEditorData(editor, index)
+        assert editor.currentText() == "人名"
+        editor.setCurrentText("地名")
+        delegate.setModelData(editor, table.model(), index)
+        assert table.item(0, 2).text() == "地名"
+        editor.deleteLater()
+        app.processEvents()
+        table.setCurrentCell(0, 2)
+        table.editItem(table.item(0, 2))
+        app.processEvents()
+        open_editor = next(
+            (item for item in table.viewport().findChildren(QComboBox) if item.isVisible()), None
+        )
+        assert open_editor is not None
+        open_editor.setCurrentText("其他")
+        glossary_dialog.accept()
+        assert glossary_dialog.terms[0].category == "其他"
+    finally:
+        glossary_dialog.close()
+
+    translation_dialog = TranslationGlossaryDialog(None, [term], "English（英语）")
+    translation_dialog.show()
+    app.processEvents()
+    try:
+        table = translation_dialog.table
+        assert all(
+            table.cellWidget(row, column) is None
+            for row in range(table.rowCount())
+            for column in range(table.columnCount())
+        )
+        table.setCurrentCell(0, 2)
+        table.editItem(table.item(0, 2))
+        app.processEvents()
+        line_editor = table.viewport().findChild(QLineEdit)
+        assert line_editor is not None
+        line_editor.clear()
+        ime_event = QInputMethodEvent("", [])
+        ime_event.setCommitString("中文译法")
+        QApplication.sendEvent(line_editor, ime_event)
+        QTest.keyClick(line_editor, Qt.Key.Key_Return)
+        app.processEvents()
+        assert table.item(0, 2).text() == "中文译法"
+        category_index = table.model().index(0, 1)
+        category_delegate = table.itemDelegateForColumn(1)
+        category_editor = category_delegate.createEditor(
+            table.viewport(), QStyleOptionViewItem(), category_index
+        )
+        assert isinstance(category_editor, QComboBox)
+        category_delegate.setEditorData(category_editor, category_index)
+        category_editor.setCurrentText("地名")
+        category_delegate.setModelData(category_editor, table.model(), category_index)
+        category_editor.deleteLater()
+        app.processEvents()
+        assert table.item(0, 1).text() == "地名"
+        table.setCurrentCell(0, 1)
+        table.editItem(table.item(0, 1))
+        app.processEvents()
+        open_editor = next(
+            (item for item in table.viewport().findChildren(QComboBox) if item.isVisible()), None
+        )
+        assert open_editor is not None
+        open_editor.setCurrentText("其他")
+        translation_dialog.accept()
+        assert translation_dialog.terms[0].category == "其他"
+        assert translation_dialog.terms[0].translations["English（英语）"] == "中文译法"
+    finally:
+        translation_dialog.close()
 
 
 def test_save_as_switches_project_path_without_removing_original(

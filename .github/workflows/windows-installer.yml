@@ -100,10 +100,10 @@ jobs:
           {
             "product": "LyraSub",
             "display_name": "弦字幕 Plus（LyraSub Plus）",
-            "version": "v261208A",
+            "version": "v261208B",
             "build_revision": 1,
             "baseline": false,
-            "release_note": "LyraSub Plus：05 校对页新增可编辑卷帘时间轴、声音波形与表格/时间轴/分屏切换。",
+            "release_note": "LyraSub Plus：修复术语表译法列中文输入卡死闪退；时间轴支持滚轮缩放、Shift+滚轮平移与悬停全文卡片。",
             "update_channel": "stable",
             "models_location": "%LOCALAPPDATA%\\LyraSub\\models"
           }
@@ -124,7 +124,7 @@ jobs:
         shell: pwsh
         run: |
           $root = (Get-Location).Path
-          $installer = Join-Path $root 'release\261208A_LyraSub-Plus-setup.exe'
+          $installer = Join-Path $root 'release\261208B_LyraSub-Plus-setup.exe'
           New-Item -ItemType Directory -Force -Path (Split-Path $installer) | Out-Null
           $makensisPath = (Get-Command 'makensis.exe' -ErrorAction SilentlyContinue).Source
           if (-not $makensisPath) {
@@ -157,7 +157,7 @@ jobs:
           if (-not (Test-Path $app)) { throw 'Silent install did not create LyraSub.exe.' }
           $manifestPath = Join-Path $installDir 'release-manifest.json'
           $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
-          if ($manifest.version -ne 'v261208A' -or $manifest.build_revision -ne 1) {
+          if ($manifest.version -ne 'v261208B' -or $manifest.build_revision -ne 1) {
             throw 'Installed manifest version/revision mismatch.'
           }
           $expectedShortcut = '弦字幕 Plus（LyraSub Plus）.lnk'
@@ -184,9 +184,9 @@ jobs:
       - name: Upload temporary build artifact (not a GitHub Release)
         uses: actions/upload-artifact@v4
         with:
-          name: v261208A-windows-x64-installer
+          name: v261208B-windows-x64-installer
           path: |
-            release/261208A_LyraSub-Plus-setup.exe
+            release/261208B_LyraSub-Plus-setup.exe
             dist/LyraSub/release-manifest.json
           if-no-files-found: error
           retention-days: 14

@@ -1476,6 +1476,7 @@ class MainWindow(QMainWindow):
         preview_layout.addWidget(
             QLabel(
                 "提示：右键或双击表格/时间轴字幕块可编辑字幕和时间；"
+                "时间轴内滚轮缩放、Shift+滚轮平移，悬停字幕块可查看原文和译文全文；"
                 "调整全局偏移量后，预览字幕会同步提前或延后。",
                 objectName="mutedLabel",
             )
