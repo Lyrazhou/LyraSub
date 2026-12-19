@@ -35,7 +35,7 @@ def test_main_window_builds_at_design_size() -> None:
     assert window.width() == 1600
     assert window.height() == 900
     assert "弦字幕 Plus（LyraSub Plus）" in window.windowTitle()
-    assert "v261208B" in window.windowTitle()
+    assert "v261219A" in window.windowTitle()
     assert window.nav.count() == 6
     assert window.pages.count() == 6
     assert "导入媒体" in window.nav.item(0).text()
@@ -1072,5 +1072,166 @@ def test_manual_glossary_apply_preview_updates_text_and_anchors(monkeypatch) -> 
     assert window.project.cleaned_text == "海舟市"
     assert [anchor.text for anchor in window.project.anchors] == ["海", "舟", "市"]
     assert "替换 1 处" in window.statusBar().currentMessage()
+    window._clear_dirty_marker()
+    window.close()
+
+
+def test_cleanup_punctuation_button_runs_locally_without_llm_or_source_changes(monkeypatch) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window.project.original_text = "你好，世界！"
+    window.project.cleaned_text = "你好，世界！"
+    window.project.anchors = [Anchor(id="punctuation-a", text="你", start_ms=0, end_ms=100)]
+    window.project.entries = [
+        SubtitleEntry(text="你好", translation_text="Hello", start_ms=0, end_ms=1_000)
+    ]
+    window._refresh_all()
+    window.original_editor.setPlainText(window.project.original_text)
+    window.cleanup_source_editor.setPlainText(window.project.original_text)
+    window.cleaned_editor.setPlainText(
+        "你好，世界！网址 https://example.com/a?x=1；邮箱 a.b+tag@example.com。"
+    )
+
+    def unexpected_llm():
+        raise AssertionError("本地去标点不得请求 LLM 配置或调用在线模型")
+
+    monkeypatch.setattr(window, "_active_profile", unexpected_llm)
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        main_window_module.QMessageBox,
+        "warning",
+        lambda _parent, _title, message: warnings.append(message),
+    )
+
+    assert window.remove_punctuation_button.text() == "去除正文标点（本地）"
+    assert "不调用 LLM" in window.remove_punctuation_button.toolTip()
+    window.remove_cleanup_punctuation()
+    app.processEvents()
+
+    assert window.cleaned_editor.toPlainText() == (
+        "你好世界网址 https://example.com/a?x=1邮箱 a.b+tag@example.com"
+    )
+    assert window.original_editor.toPlainText() == "你好，世界！"
+    assert window.project.original_text == "你好，世界！"
+    assert window.project.entries[0].translation_text == "Hello"
+    assert window.project.anchors[0].text == "你"
+    assert not warnings
+    assert "本地去除" in window.statusBar().currentMessage()
+    window._clear_dirty_marker()
+    window.close()
+
+
+def test_cleanup_punctuation_button_does_not_destroy_punctuation_only_text(monkeypatch) -> None:
+    QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window.project.original_text = "……？！"
+    window.cleanup_source_editor.setPlainText("……？！")
+    window.cleaned_editor.setPlainText("……？！")
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        main_window_module.QMessageBox,
+        "warning",
+        lambda _parent, _title, message: warnings.append(message),
+    )
+
+    window.remove_cleanup_punctuation()
+
+    assert window.cleaned_editor.toPlainText() == "……？！"
+    assert len(warnings) == 1
+    assert "没有可保留的文字" in warnings[0]
+    window._clear_dirty_marker()
+    window.close()
+
+
+def test_editing_one_source_row_preserves_all_other_translations_and_project_round_trip(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from PySide6.QtWidgets import QDialog, QPlainTextEdit
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window.project.original_text = "你好\n我是海州\n再见"
+    window.project.cleaned_text = window.project.original_text
+    window.project.entries = [
+        SubtitleEntry(text="你好", translation_text="Hello", start_ms=0, end_ms=1_000),
+        SubtitleEntry(
+            text="我是海州", translation_text="I am Haizhou", start_ms=2_000, end_ms=3_000
+        ),
+        SubtitleEntry(text="再见", translation_text="Goodbye", start_ms=4_000, end_ms=5_000),
+    ]
+    window._refresh_all()
+    previous_ids = [entry.id for entry in window.project.entries]
+
+    def accept_edit(dialog):
+        editor = dialog.findChild(QPlainTextEdit)
+        assert editor is not None
+        editor.setPlainText("我是海舟")
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(QDialog, "exec", accept_edit)
+    window._on_entry_double_clicked(1, window.review_table, 1)
+    app.processEvents()
+
+    assert [entry.text for entry in window.project.entries] == ["你好", "我是海舟", "再见"]
+    assert [entry.translation_text for entry in window.project.entries] == [
+        "Hello",
+        "",
+        "Goodbye",
+    ]
+    assert window.project.entries[0].id == previous_ids[0]
+    assert window.project.entries[1].id != previous_ids[1]
+    assert window.project.entries[2].id == previous_ids[2]
+    assert window.review_table.item(0, 2).text() == "Hello"
+    assert window.review_table.item(1, 2).text() == "（未翻译；双击可手动填写）"
+    assert window.review_table.item(2, 2).text() == "Goodbye"
+    assert "已保留其他 2 条" in window.statusBar().currentMessage()
+    assert "1 条文字已改变" in window.statusBar().currentMessage()
+
+    assert window._commit_timeline_timing(2, 4_200, 5_000)
+    window.timeline_undo_stack.undo()
+    window.timeline_undo_stack.redo()
+    assert window.project.entries[2].translation_text == "Goodbye"
+
+    destination = save_project(window.project, tmp_path / "translation-preserved")
+    restored = load_project(destination)
+    assert [entry.translation_text for entry in restored.entries] == ["Hello", "", "Goodbye"]
+    window._clear_dirty_marker()
+    window.close()
+
+
+def test_timing_only_table_remapping_keeps_translations_ids_and_review_flags() -> None:
+    QApplication.instance() or QApplication([])
+    window = MainWindow()
+    window.project.entries = [
+        SubtitleEntry(
+            text="第一条",
+            translation_text="First",
+            start_ms=0,
+            end_ms=1_000,
+            review_confirmed=True,
+        ),
+        SubtitleEntry(
+            text="第二条",
+            translation_text="Second",
+            start_ms=2_000,
+            end_ms=3_000,
+            review_confirmed=True,
+        ),
+    ]
+    window._refresh_all()
+    previous_ids = [entry.id for entry in window.project.entries]
+    window._table_refreshing = True
+    window.entry_table.item(1, 2).setText("2500")
+    window._table_refreshing = False
+
+    window.apply_table_entries()
+    app = QApplication.instance()
+    app.processEvents()
+
+    assert [entry.text for entry in window.project.entries] == ["第一条", "第二条"]
+    assert [entry.translation_text for entry in window.project.entries] == ["First", "Second"]
+    assert [entry.id for entry in window.project.entries] == previous_ids
+    assert all(entry.review_confirmed for entry in window.project.entries)
+    assert window.project.entries[1].effective_start_ms == 2_500
     window._clear_dirty_marker()
     window.close()

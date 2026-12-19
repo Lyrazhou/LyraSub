@@ -63,10 +63,10 @@ cat > "$ROOT/dist/LyraSub/release-manifest.json" <<'JSON'
 {
   "product": "LyraSub",
   "display_name": "弦字幕 Plus（LyraSub Plus）",
-  "version": "v261208B",
+  "version": "v261219A",
   "build_revision": 1,
   "baseline": false,
-  "release_note": "LyraSub Plus：修复术语表译法列中文输入卡死闪退；时间轴支持滚轮缩放、Shift+滚轮平移与悬停全文卡片。",
+  "release_note": "LyraSub Plus：新增本地去除正文标点按钮；修复单行修改原文清空全部译文的问题，保留未变行译文与稳定 ID。",
   "update_channel": "stable",
   "models_location": "%LOCALAPPDATA%\\LyraSub\\models"
 }

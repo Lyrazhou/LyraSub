@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime
+from difflib import SequenceMatcher
 from pathlib import Path
 from threading import Event
 from time import monotonic
@@ -117,7 +118,7 @@ from .segment_merge import (
 from .segmentation import segment_locally
 from .srt_export import export_srt, format_srt_time, subtitle_output_text, validate_entries
 from .tasks import MainThreadTaskBridge, TaskCancelledError, TaskWorker
-from .text_normalization import to_simplified_chinese
+from .text_normalization import remove_subtitle_punctuation, to_simplified_chinese
 from .timeline_ui import (
     TimelinePanel,
     TimelineView,
@@ -1138,6 +1139,13 @@ class MainWindow(QMainWindow):
         self.cleanup_enabled.toggled.connect(self._mark_dirty)
         run = QPushButton("执行清洗建议")
         run.clicked.connect(self.run_cleanup)
+        self.remove_punctuation_button = QPushButton("去除正文标点（本地）")
+        self.remove_punctuation_button.setObjectName("removePunctuationButton")
+        self.remove_punctuation_button.setToolTip(
+            "仅处理右侧清洗文本，不调用 LLM、不修改识别原文或译文。"
+            "保留数字、时间、版本、URL、邮箱和词内必要记号；删除其余正文标点。"
+        )
+        self.remove_punctuation_button.clicked.connect(self.remove_cleanup_punctuation)
         large_editor = QPushButton("大字号编辑清洗文本…")
         large_editor.clicked.connect(self.open_large_cleanup_editor)
         export_clean = QPushButton("导出当前清洗文本")
@@ -1148,6 +1156,7 @@ class MainWindow(QMainWindow):
         normalize.clicked.connect(self.normalize_current_project_simplified)
         actions.addWidget(self.cleanup_enabled)
         actions.addWidget(run)
+        actions.addWidget(self.remove_punctuation_button)
         actions.addWidget(normalize)
         actions.addWidget(large_editor)
         actions.addWidget(export_clean)
@@ -2291,6 +2300,7 @@ class MainWindow(QMainWindow):
         table.setWordWrap(True)
         table.setToolTip(
             "校对表可双击原文或译文分别修改；修改译文不会影响原文、时间轴或语音锚点。"
+            "修改原文只清空本条旧译文，其他行译文保留，可补译变更行。"
             if review_table
             else "双击字幕文字可修改内容；右键还可拆分、合并或确认复核。"
         )
@@ -2395,7 +2405,8 @@ class MainWindow(QMainWindow):
         dialog.resize(680, 360)
         layout = QVBoxLayout(dialog)
         note = QLabel(
-            "可输入一行字幕；如当前项目允许两行同屏，也可用换行分隔两行。保存后会立即重建文字与原始词级锚点的映射。"
+            "可输入一行字幕；如当前项目允许两行同屏，也可用换行分隔两行。"
+            "保存后会重建文字与原始词级锚点的映射；其他行译文保留，本条文字变更会清空旧译文，请复核或补译。"
         )
         note.setWordWrap(True)
         note.setObjectName("mutedLabel")
@@ -3783,6 +3794,28 @@ class MainWindow(QMainWindow):
         self.nav.setCurrentRow(3)
         self._mark_dirty()
 
+    def remove_cleanup_punctuation(self) -> None:
+        """Run explicit offline punctuation cleanup on the editable cleanup text."""
+        text = self.cleanup_source_editor.toPlainText().strip()
+        if not text:
+            QMessageBox.warning(self, APP_DISPLAY_NAME, "没有可供去除标点的原文。")
+            return
+        result = remove_subtitle_punctuation(self.cleaned_editor.toPlainText())
+        if not result.text:
+            QMessageBox.warning(
+                self, APP_DISPLAY_NAME, "去除标点后没有可保留的文字；清洗文本未改变。"
+            )
+            return
+        if result.removed_count == 0:
+            self.statusBar().showMessage("未发现可去除的正文标点；清洗文本未改变。", 6000)
+            return
+        self.cleaned_editor.setPlainText(result.text)
+        self.statusBar().showMessage(
+            f"已在本地去除 {result.removed_count} 个正文标点；"
+            "原文、锚点和译文未改变。确认清洗文本后进入语义切分。",
+            9000,
+        )
+
     def _active_profile(self) -> tuple[LLMProfile, str] | None:
         profiles = ProfileStore().list()
         if not profiles:
@@ -4248,6 +4281,36 @@ class MainWindow(QMainWindow):
         self.nav.setCurrentRow(4)
         self.statusBar().showMessage("切分修改已应用；已进入“05 校对导出”。", 7000)
 
+    @staticmethod
+    def _preserve_unchanged_entry_state(
+        previous_entries: list[SubtitleEntry], entries: list[SubtitleEntry]
+    ) -> int:
+        """Retain stable IDs and translations for unchanged text after remapping.
+
+        Text changes invalidate that row's old translation, so only unchanged rows
+        inherit translated text. Sequence matching keeps neighboring translations
+        aligned after an edit, insertion or removal instead of matching solely by
+        row position. This does not rebuild a second segmentation or modify anchors.
+        """
+        matcher = SequenceMatcher(
+            None,
+            [entry.text for entry in previous_entries],
+            [entry.text for entry in entries],
+            autojunk=False,
+        )
+        preserved_translations = 0
+        for block in matcher.get_matching_blocks():
+            for offset in range(block.size):
+                prior = previous_entries[block.a + offset]
+                entry = entries[block.b + offset]
+                entry.id = prior.id
+                entry.translation_text = prior.translation_text
+                entry.review_confirmed = prior.review_confirmed
+                entry.force_confirmed = prior.force_confirmed
+                if prior.translation_text:
+                    preserved_translations += 1
+        return preserved_translations
+
     def apply_table_entries(self) -> None:
         if self._table_refreshing:
             return
@@ -4281,8 +4344,12 @@ class MainWindow(QMainWindow):
             )
             return
 
+        prior_entries = list(self.project.entries)
+        prior_translation_count = sum(bool(entry.translation_text) for entry in prior_entries)
         text_values = [text for text, _, _ in rows]
         generated, entries = entries_from_text_list(self.project.anchors, text_values)
+        preserved_translations = self._preserve_unchanged_entry_state(prior_entries, entries)
+        dropped_translations = max(0, prior_translation_count - preserved_translations)
         known = {anchor.id for anchor in self.project.anchors}
         self.project.anchors.extend(anchor for anchor in generated if anchor.id not in known)
         manual_changed = 0
@@ -4290,9 +4357,7 @@ class MainWindow(QMainWindow):
         for row_index, (entry, (_, start_text, end_text)) in enumerate(
             zip(entries, rows, strict=False)
         ):
-            prior = (
-                self.project.entries[row_index] if row_index < len(self.project.entries) else None
-            )
+            prior = prior_entries[row_index] if row_index < len(prior_entries) else None
             if prior and entry.text != prior.text:
                 text_changed += 1
             # Compare the visible value with the *newly mapped* anchor time.  A merge
@@ -4308,16 +4373,22 @@ class MainWindow(QMainWindow):
                 entry.manual_end_ms = desired_end
                 if not prior or prior.manual_end_ms != desired_end:
                     manual_changed += 1
-            if prior and entry.text == prior.text:
-                entry.review_confirmed = prior.review_confirmed
-                entry.force_confirmed = prior.force_confirmed
         self.project.entries = entries
         self.timeline_undo_stack.clear()
         self._refresh_all()
         self._mark_dirty()
+        translation_note = ""
+        if preserved_translations:
+            translation_note = f" 已保留其他 {preserved_translations} 条未变文字的译文。"
+        if dropped_translations:
+            translation_note += (
+                f" {dropped_translations} 条文字已改变或被合并的旧译文已清空，"
+                "请复核或使用“仅翻译空白译文”补译。"
+            )
         self.statusBar().showMessage(
-            f"已保存表格修改：{len(rows)} 条重新映射，文字变更 {text_changed} 条，手工时间变更 {manual_changed} 项。",
-            8000,
+            f"已保存表格修改：{len(rows)} 条重新映射，文字变更 {text_changed} 条，"
+            f"手工时间变更 {manual_changed} 项。{translation_note}",
+            10000,
         )
 
     @staticmethod
